@@ -36,7 +36,7 @@ const displaySettings = () => inTrials() ? trialView : state;
 const trials = createTrials({
   onField: syncTrialField,
   onDraw: () => { syncAnimation(); drawMotion(); },
-  onEnterPlot: () => fieldCanvas.focus({ preventScroll: true }),
+  onEnterPlot: focusTrial,
 });
 let customEquation = presets.custom;
 let view;
@@ -49,10 +49,10 @@ let lastFrame = 0;
 let toastTimeout;
 let streamlinePaths = null;
 const palette = [
-  [0, [85, 217, 233]],
-  [0.33, [103, 146, 255]],
-  [0.65, [173, 122, 255]],
-  [1, [250, 155, 146]],
+  [0, [103, 219, 232]],
+  [0.33, [99, 202, 172]],
+  [0.65, [203, 224, 132]],
+  [1, [249, 167, 127]],
 ];
 
 function format(value, digits = 2) {
@@ -114,9 +114,9 @@ function drawGrid() {
   paper.lineWidth = 1;
   paper.lineCap = "butt";
   const background = paper.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, Math.hypot(width, height) * 0.55);
-  background.addColorStop(0, "#102139");
-  background.addColorStop(0.5, "#0e192c");
-  background.addColorStop(1, "#0b1321");
+  background.addColorStop(0, "#15292b");
+  background.addColorStop(0.54, "#111e23");
+  background.addColorStop(1, "#0a1217");
   paper.fillStyle = background;
   paper.fillRect(0, 0, width, height);
 
@@ -130,7 +130,7 @@ function drawGrid() {
     if (!i) continue;
     const x = i * step;
     const [px] = pixel(x, 0);
-    drawLine(px, 0, px, height, "#6f8db52a");
+    drawLine(px, 0, px, height, "#75999027");
     if (x % labelStep === 0 && px > 15 && px < width - 18) {
       paper.fillStyle = "#8194b2";
       paper.textAlign = "center";
@@ -142,7 +142,7 @@ function drawGrid() {
     if (!i) continue;
     const y = i * step;
     const [, py] = pixel(0, y);
-    drawLine(0, py, width, py, "#6f8db52a");
+    drawLine(0, py, width, py, "#75999027");
     if (y % labelStep === 0 && py > 17 && py < height - 12) {
       paper.fillStyle = "#8194b2";
       paper.textAlign = "right";
@@ -150,8 +150,8 @@ function drawGrid() {
     }
   }
 
-  drawLine(width / 2, 0, width / 2, height, "#95acd071");
-  drawLine(0, height / 2, width, height / 2, "#95acd071");
+  drawLine(width / 2, 0, width / 2, height, "#99bdb56e");
+  drawLine(0, height / 2, width, height / 2, "#99bdb56e");
   paper.fillStyle = "#a9bedb";
   paper.textAlign = "left";
   paper.fillText("y", width / 2 + 10, 14);
@@ -614,6 +614,13 @@ function setEquationPill(equation) {
   $("equation").title = equation;
 }
 
+function focusTrial() {
+  const header = $("plot-heading");
+  const { top, bottom } = header.getBoundingClientRect();
+  if (top < 0 || bottom > innerHeight) header.scrollIntoView({ block: "start" });
+  fieldCanvas.focus({ preventScroll: true });
+}
+
 function syncTrialField(resetAim = false) {
   if (!inTrials()) return;
   if (resetAim) pointer = null;
@@ -628,17 +635,14 @@ function setMode(next) {
   mode = next;
   const game = inTrials();
   $("workspace").dataset.mode = mode;
-  for (const part of ["intro", "settings", "footer"]) {
-    $(`trial-${part}`).hidden = !game;
-    $(`sandbox-${part}`).hidden = game;
-  }
+  for (const id of ["trial-settings", "trial-footer", "trial-hud", "trial-course", "trial-brief", "star-total"]) $(id).hidden = !game;
+  for (const id of ["sandbox-intro", "sandbox-settings", "sandbox-footer"]) $(id).hidden = game;
   $("mode-trials").setAttribute("aria-pressed", String(game));
   $("mode-sandbox").setAttribute("aria-pressed", String(!game));
   $("export").hidden = game;
-  $("trial-clock").hidden = !game;
   plot.querySelector(".zoom").hidden = game;
   fieldCanvas.setAttribute("aria-label", game
-    ? "Challenge field. Use the arrow keys to aim inside the launch circle, then press Enter to launch."
+    ? "Challenge field. Click inside the ring or use the arrow keys to set your aim. Press Enter to launch."
     : "Vector field plot. Use arrow keys to inspect a point and Enter to drop a particle.");
   fieldCanvas.setAttribute("aria-describedby", game ? "trial-brief trial-status" : "plot-help");
   document.title = game ? "Field Lab · Flow Trials" : "Field Lab · Vector Field Plotter";
@@ -703,7 +707,7 @@ fieldCanvas.addEventListener("pointercancel", () => setPointer(null));
 fieldCanvas.addEventListener("click", (event) => {
   if (event.detail <= 0) return;
   const point = pointerWorld(event);
-  if (inTrials()) trials.launch(point);
+  if (inTrials()) trials.aim(point);
   else dropSeed(point);
 });
 fieldCanvas.addEventListener("focus", () => {
@@ -714,7 +718,7 @@ fieldCanvas.addEventListener("keydown", (event) => {
   const origin = inTrials() ? trials.level.start : [0, 0];
   if (event.key === "Enter" || (!inTrials() && event.key === " ")) {
     event.preventDefault();
-    if (inTrials()) trials.launch(pointer ?? origin);
+    if (inTrials()) trials.launch();
     else dropSeed(pointer ?? origin);
     return;
   }
@@ -722,10 +726,12 @@ fieldCanvas.addEventListener("keydown", (event) => {
   const offset = offsets[event.key];
   if (!offset) return;
   event.preventDefault();
-  const point = pointer ?? origin;
+  const point = inTrials() ? trials.aimPoint : pointer ?? origin;
   const bounds = [view.xMax, view.yMax];
   const step = inTrials() ? 0.12 : 0.25 / state.zoom;
-  setPointer(point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * step))));
+  const next = point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * step)));
+  if (inTrials()) trials.aim(next);
+  else setPointer(next);
 });
 
 document.addEventListener("keydown", (event) => {
