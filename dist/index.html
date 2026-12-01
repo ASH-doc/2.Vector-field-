@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c101b">
-  <meta name="description" content="Explore 2D vector fields with live equations, magnitude coloring, and interactive particle flow.">
-  <title>Field Lab · Vector Field Plotter</title>
+  <meta name="description" content="Ride vector fields through four particle challenges or build your own field in the sandbox.">
+  <title>Field Lab · Flow Trials</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231f324d'/%3E%3Cpath d='M9 29l8-8m0 0v5m0-5h-5m6-2 10-10m0 0v6m0-6h-6m0 21 9-9m0 0v5m0-5h-5' fill='none' stroke='%237cdaff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
   <script defer src="math.js"></script>
+  <script defer src="trials.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -32,17 +33,38 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-mouse" viewBox="0 0 24 24"><path d="m5 3 14 9-7 1-3 6Z"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.3.9-4.5 4.4 1 6.3-5.6-3-5.6 3 1-6.3L3 9.6l6.3-.9Z"/></symbol>
+    <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
   </svg>
 
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><div class="brand-mark"><svg><use href="#i-flow"/></svg></div>Field<span>Lab</span></div>
-      <button id="export" class="button export" type="button"><svg><use href="#i-download"/></svg><span>Export settings</span></button>
+      <div class="topbar-actions">
+        <nav class="mode-switch" aria-label="App mode">
+          <button type="button" id="mode-trials" aria-pressed="true"><svg><use href="#i-flag"/></svg>Challenges</button>
+          <button type="button" id="mode-sandbox" aria-pressed="false"><svg><use href="#i-function"/></svg>Sandbox</button>
+        </nav>
+        <button id="export" class="button export" type="button" aria-label="Export settings" hidden><svg><use href="#i-download"/></svg><span>Export settings</span></button>
+      </div>
     </div>
   </header>
 
-  <main class="workspace">
-    <div class="intro">
+  <main class="workspace" id="workspace" data-mode="trials">
+    <div id="trial-intro" class="intro trials-intro">
+      <div>
+        <h1>Flow <em>Trials</em></h1>
+        <p>Launch a particle and ride the vector field through every checkpoint.</p>
+      </div>
+      <div class="campaign-progress">
+        <div><span>Campaign progress</span><strong id="campaign-count">0 / 4 cleared</strong></div>
+        <div id="campaign-track" class="campaign-track" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div id="sandbox-intro" class="intro" hidden>
       <h1>Vector Field Plotter</h1>
       <p>Edit a vector equation and see how it moves particles through the plane.</p>
     </div>
@@ -50,7 +72,7 @@
     <div class="panels">
       <section class="panel plot-panel" aria-labelledby="plot-heading">
         <div class="plot-header">
-          <h2 id="plot-heading"><svg><use href="#i-plot"/></svg>Field visualization</h2>
+          <h2 id="plot-heading"><svg><use href="#i-plot"/></svg><span id="plot-name">First Orbit</span></h2>
           <div class="equation-pill" id="equation" aria-label="Plotted equation">F(x, y) = ⟨−y, x⟩</div>
         </div>
         <div class="plot" id="plot">
@@ -71,8 +93,20 @@
             <div class="gradient"></div>
             <div class="legend-values"><span>0</span><span id="legend-max">10</span></div>
           </div>
+          <div class="trial-clock" id="trial-clock">
+            <div><svg><use href="#i-clock"/></svg><output id="trial-time">12.0 s</output></div>
+            <span class="time-track"><span id="trial-time-bar"></span></span>
+          </div>
+          <div class="result-overlay" id="trial-result" hidden>
+            <div class="result-card">
+              <div id="result-stars" class="result-stars" aria-label=""></div>
+              <h3 id="result-heading"></h3>
+              <p id="result-detail"></p>
+              <button type="button" id="result-action" class="button game-primary"></button>
+            </div>
+          </div>
         </div>
-        <div class="plot-footer">
+        <div id="sandbox-footer" class="plot-footer" hidden>
           <div class="motion">
             <button id="play" class="button primary" type="button"><svg><use href="#i-pause"/></svg><span>Pause</span></button>
             <button id="clear" class="button clear" type="button" aria-label="Clear user seeds" title="Clear user seeds"><svg><use href="#i-reset"/></svg><span>Clear seeds</span></button>
@@ -82,9 +116,40 @@
             <span class="seed-count"><span class="seed-dot"></span><output id="seed-count" aria-live="polite">0 seeds</output></span>
           </div>
         </div>
+        <div id="trial-footer" class="trial-footer">
+          <div class="motion">
+            <button type="button" id="trial-reset" class="button"><svg><use href="#i-reset"/></svg>Restart</button>
+            <button type="button" id="trial-pause" class="button" disabled><svg><use href="#i-pause"/></svg><span>Pause</span></button>
+            <button type="button" id="trial-flip" class="button flip" hidden><svg><use href="#i-flip"/></svg>Flip flow</button>
+          </div>
+          <p id="trial-status" class="trial-status" role="status"></p>
+          <label class="trial-guide"><input type="checkbox" id="trial-guide" checked> Aim guide</label>
+        </div>
       </section>
 
-      <aside class="settings" aria-label="Vector field controls">
+      <aside class="settings trial-settings" id="trial-settings" aria-label="Challenge controls">
+        <section class="panel mission" aria-labelledby="mission-heading">
+          <h2 id="mission-heading"><svg><use href="#i-target"/></svg>Mission</h2>
+          <p id="trial-brief" class="trial-brief"></p>
+          <div class="trial-stats">
+            <div>
+              <span>Checkpoints</span>
+              <strong id="trial-gates">0 / 3</strong>
+            </div>
+            <div>
+              <span>Launches left</span>
+              <strong id="trial-lives" class="trial-lives"></strong>
+            </div>
+          </div>
+          <button type="button" class="button game-primary launch-button" id="trial-launch"><svg><use href="#i-play"/></svg>Launch from center</button>
+        </section>
+        <section class="panel levels" aria-labelledby="levels-heading">
+          <h2 id="levels-heading"><svg><use href="#i-flag"/></svg>Levels</h2>
+          <ol id="trial-levels" class="level-list"></ol>
+        </section>
+      </aside>
+
+      <aside class="settings" id="sandbox-settings" aria-label="Vector field controls" hidden>
         <section class="panel editor" aria-labelledby="editor-heading">
           <h2 id="editor-heading"><svg><use href="#i-function"/></svg>Field equation</h2>
           <div class="inputs">

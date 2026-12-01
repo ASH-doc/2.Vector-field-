@@ -29,6 +29,15 @@ const state = {
   playing: !matchMedia("(prefers-reduced-motion: reduce)").matches,
   zoom: 1,
 };
+const trialView = { scale: 0.84, coloring: true, streamlines: true, zoom: 1 };
+let mode = "trials";
+const inTrials = () => mode === "trials";
+const displaySettings = () => inTrials() ? trialView : state;
+const trials = createTrials({
+  onField: syncTrialField,
+  onDraw: () => { syncAnimation(); drawMotion(); },
+  onEnterPlot: () => fieldCanvas.focus({ preventScroll: true }),
+});
 let customEquation = presets.custom;
 let view;
 let maxMagnitude = 1;
@@ -53,7 +62,7 @@ function format(value, digits = 2) {
 }
 
 function vector(x, y) {
-  return [state.field[0](x, y), state.field[1](x, y)];
+  return inTrials() ? trials.vector(x, y) : [state.field[0](x, y), state.field[1](x, y)];
 }
 
 function unitVector(x, y) {
@@ -75,7 +84,7 @@ function withinView(x, y, margin = 0) {
 }
 
 function color(magnitude, alpha = 1) {
-  if (!state.coloring) return `rgba(123, 194, 245, ${alpha})`;
+  if (!displaySettings().coloring) return `rgba(123, 194, 245, ${alpha})`;
   const fraction = Math.min(1, magnitude / maxMagnitude);
   const upper = palette.findIndex(([stop]) => fraction <= stop);
   const [end, to] = palette[Math.max(1, upper)];
@@ -97,7 +106,7 @@ function sampleMagnitude() {
   }
   maxMagnitude = maximum || 1;
   $("legend-max").textContent = format(maximum, 1);
-  $("legend").hidden = !state.coloring;
+  $("legend").hidden = !displaySettings().coloring;
 }
 
 function drawGrid() {
@@ -111,7 +120,8 @@ function drawGrid() {
   paper.fillStyle = background;
   paper.fillRect(0, 0, width, height);
 
-  const step = state.zoom > 2.2 ? 0.25 : state.zoom > 1.5 ? 0.5 : state.zoom < 0.74 ? 2 : 1;
+  const { zoom } = displaySettings();
+  const step = zoom > 2.2 ? 0.25 : zoom > 1.5 ? 0.5 : zoom < 0.74 ? 2 : 1;
   const labelStep = step * (unit * step < 65 ? 2 : 1);
   paper.font = '12px "SFMono-Regular", Consolas, monospace';
   paper.textBaseline = "middle";
@@ -238,13 +248,14 @@ function drawStreamlines() {
   paper.lineWidth = 0.95;
   paper.lineCap = "round";
   for (const [band, path] of streamlinePaths) {
-    paper.strokeStyle = color(band / 28 * maxMagnitude, 0.25);
+    paper.strokeStyle = color(band / 28 * maxMagnitude, inTrials() ? 0.17 : 0.25);
     paper.stroke(path);
   }
 }
 
 function drawArrows() {
-  const gap = view.width / state.density;
+  const { density, scale } = displaySettings();
+  const gap = inTrials() ? view.unit * 0.84 : view.width / density;
   const step = gap / view.unit;
   const cols = Math.floor((view.width / 2 - 9) / gap);
   const rows = Math.floor((view.height / 2 - 9) / gap);
@@ -269,11 +280,11 @@ function drawArrows() {
       const dx = vx / magnitude;
       const dy = -vy / magnitude;
       const fraction = Math.min(1, magnitude / maxMagnitude);
-      const length = Math.min(1.12, (0.25 + 0.58 * Math.sqrt(fraction)) * state.scale) * gap;
+      const length = Math.min(1.12, (0.25 + 0.58 * Math.sqrt(fraction)) * scale) * gap;
       const head = Math.min(6, length * 0.34);
       const tipX = px + dx * length * 0.55;
       const tipY = py + dy * length * 0.55;
-      paper.strokeStyle = color(magnitude, 0.93);
+      paper.strokeStyle = color(magnitude, inTrials() ? 0.68 : 0.93);
       paper.beginPath();
       paper.moveTo(px - dx * length * 0.45, py - dy * length * 0.45);
       paper.lineTo(tipX, tipY);
@@ -290,9 +301,9 @@ function redrawPlot({ resample = false, retrace = false } = {}) {
   if (resample) sampleMagnitude();
   if (retrace) streamlinePaths = null;
   drawGrid();
-  if (state.streamlines) drawStreamlines();
+  if (displaySettings().streamlines) drawStreamlines();
   drawArrows();
-  if (retrace && state.streamlines) {
+  if (!inTrials() && retrace && state.streamlines) {
     for (const seed of seeds) seed.line = seedPath(seed.origin);
   }
   updateReadout();
@@ -304,7 +315,7 @@ function setView() {
   const height = plot.clientHeight;
   const ratio = Math.min(devicePixelRatio || 1, 2);
   if (!width || !height) return;
-  const unit = Math.min(width / 16, height / 9.5) * state.zoom;
+  const unit = inTrials() ? Math.min(width, height) / 11.1 : Math.min(width / 16, height / 9.5) * state.zoom;
   view = { width, height, unit, xMax: width / unit / 2, yMax: height / unit / 2 };
   for (const [canvas, context] of [[gridCanvas, paper], [fieldCanvas, ink]]) {
     canvas.width = Math.round(width * ratio);
@@ -312,7 +323,7 @@ function setView() {
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
   }
   if (pointer && !withinView(...pointer)) pointer = null;
-  if (!particles.length) resetAmbient();
+  if (!inTrials() && !particles.length) resetAmbient();
   redrawPlot({ resample: true, retrace: true });
 }
 
@@ -391,6 +402,11 @@ function drawMotion() {
   ink.lineCap = "round";
   ink.lineJoin = "round";
 
+  if (inTrials()) {
+    trials.draw(ink, pixel, view.unit, pointer);
+    return;
+  }
+
   for (const particle of particles) drawParticle(particle, false);
   for (const seed of seeds) {
     if (state.streamlines && seed.line) {
@@ -423,35 +439,44 @@ function animate(time) {
   const elapsed = lastFrame ? Math.min((time - lastFrame) / 1000, 0.04) : 0;
   lastFrame = time;
   if (elapsed && view) {
-    for (let i = 0; i < particles.length; i++) {
-      const particle = particles[i];
-      particle.life -= elapsed;
-      if (particle.life <= 0 || !advance(particle, elapsed, 20)) particles[i] = makeParticle();
-    }
-    for (const seed of seeds) {
-      if (seed.active) seed.active = advance(seed, elapsed, 36);
+    if (inTrials()) trials.update(elapsed);
+    else {
+      for (let i = 0; i < particles.length; i++) {
+        const particle = particles[i];
+        particle.life -= elapsed;
+        if (particle.life <= 0 || !advance(particle, elapsed, 20)) particles[i] = makeParticle();
+      }
+      for (const seed of seeds) {
+        if (seed.active) seed.active = advance(seed, elapsed, 36);
+      }
     }
     drawMotion();
   }
-  frame = requestAnimationFrame(animate);
+  frame = 0;
+  syncAnimation();
 }
 
-function syncPlay() {
-  const label = state.playing ? "Pause" : "Play";
-  $("play").querySelector("span").textContent = label;
-  $("play").querySelector("use").setAttribute("href", state.playing ? "#i-pause" : "#i-play");
-  if (state.playing && !frame) frame = requestAnimationFrame(animate);
-  if (!state.playing) {
+function syncAnimation() {
+  const shouldAnimate = inTrials() ? trials.running && !trials.paused : state.playing;
+  if (shouldAnimate && !frame) frame = requestAnimationFrame(animate);
+  if (!shouldAnimate) {
     cancelAnimationFrame(frame);
     frame = 0;
     lastFrame = 0;
   }
 }
 
+function syncPlay() {
+  const label = state.playing ? "Pause" : "Play";
+  $("play").querySelector("span").textContent = label;
+  $("play").querySelector("use").setAttribute("href", state.playing ? "#i-pause" : "#i-play");
+  syncAnimation();
+}
+
 function updateReadout() {
   const inspect = $("inspect");
-  inspect.hidden = !pointer;
-  if (!pointer) return;
+  inspect.hidden = inTrials() || !pointer;
+  if (inspect.hidden) return;
   const [vx, vy] = vector(...pointer);
   const magnitude = Math.hypot(vx, vy);
   $("inspect-point").textContent = `(${pointer.map((n) => format(n)).join(", ")})`;
@@ -467,7 +492,7 @@ function updateReadout() {
 function setPointer(point) {
   pointer = point;
   updateReadout();
-  if (!state.playing) drawMotion();
+  if (inTrials() || !state.playing) drawMotion();
 }
 
 function seedCount() {
@@ -584,6 +609,52 @@ function pointerWorld(event) {
   return world(event.clientX - rect.left, event.clientY - rect.top);
 }
 
+function setEquationPill(equation) {
+  $("equation").textContent = equation;
+  $("equation").title = equation;
+}
+
+function syncTrialField(resetAim = false) {
+  if (!inTrials()) return;
+  if (resetAim) pointer = null;
+  $("plot-name").textContent = trials.level.name;
+  const formula = trials.level.equation.join(", ").replaceAll("-", "−");
+  setEquationPill(`F(x, y) = ${trials.sign < 0 ? "−" : ""}⟨${formula}⟩`);
+  redrawPlot({ resample: true, retrace: true });
+  syncAnimation();
+}
+
+function setMode(next) {
+  mode = next;
+  const game = inTrials();
+  $("workspace").dataset.mode = mode;
+  for (const part of ["intro", "settings", "footer"]) {
+    $(`trial-${part}`).hidden = !game;
+    $(`sandbox-${part}`).hidden = game;
+  }
+  $("mode-trials").setAttribute("aria-pressed", String(game));
+  $("mode-sandbox").setAttribute("aria-pressed", String(!game));
+  $("export").hidden = game;
+  $("trial-clock").hidden = !game;
+  plot.querySelector(".zoom").hidden = game;
+  fieldCanvas.setAttribute("aria-label", game
+    ? "Challenge field. Use the arrow keys to aim inside the launch circle, then press Enter to launch."
+    : "Vector field plot. Use arrow keys to inspect a point and Enter to drop a particle.");
+  fieldCanvas.setAttribute("aria-describedby", game ? "trial-brief trial-status" : "plot-help");
+  document.title = game ? "Field Lab · Flow Trials" : "Field Lab · Vector Field Plotter";
+  cancelAnimationFrame(frame);
+  frame = 0;
+  lastFrame = 0;
+  pointer = null;
+  if (game) syncTrialField();
+  else {
+    $("plot-name").textContent = "Field visualization";
+    setEquationPill(`F(x, y) = ⟨${state.equation.join(", ").replaceAll("-", "−")}⟩`);
+  }
+  setView();
+  syncPlay();
+}
+
 inputs.forEach((input) => input.addEventListener("input", () => applyEquation("custom")));
 for (const button of presetButtons) {
   button.addEventListener("click", () => {
@@ -619,33 +690,55 @@ $("zoom-in").addEventListener("click", () => setZoom(state.zoom * 1.25));
 $("zoom-out").addEventListener("click", () => setZoom(state.zoom / 1.25));
 $("zoom-reset").addEventListener("click", () => setZoom(1));
 $("export").addEventListener("click", exportSettings);
+$("mode-trials").addEventListener("click", () => { if (!inTrials()) setMode("trials"); });
+$("mode-sandbox").addEventListener("click", () => { if (inTrials()) setMode("sandbox"); });
 fieldCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerType !== "touch") setPointer(pointerWorld(event));
+  if (inTrials() || event.pointerType !== "touch") setPointer(pointerWorld(event));
+});
+fieldCanvas.addEventListener("pointerdown", (event) => {
+  if (inTrials() && event.pointerType === "touch") setPointer(pointerWorld(event));
 });
 fieldCanvas.addEventListener("pointerleave", () => setPointer(null));
+fieldCanvas.addEventListener("pointercancel", () => setPointer(null));
 fieldCanvas.addEventListener("click", (event) => {
-  if (event.detail > 0) dropSeed(pointerWorld(event));
+  if (event.detail <= 0) return;
+  const point = pointerWorld(event);
+  if (inTrials()) trials.launch(point);
+  else dropSeed(point);
 });
 fieldCanvas.addEventListener("focus", () => {
-  if (fieldCanvas.matches(":focus-visible") && !pointer) setPointer([0, 0]);
+  if (fieldCanvas.matches(":focus-visible") && !pointer) setPointer(inTrials() ? trials.level.start : [0, 0]);
 });
 fieldCanvas.addEventListener("blur", () => setPointer(null));
 fieldCanvas.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" || event.key === " ") {
+  const origin = inTrials() ? trials.level.start : [0, 0];
+  if (event.key === "Enter" || (!inTrials() && event.key === " ")) {
     event.preventDefault();
-    dropSeed(pointer ?? [0, 0]);
+    if (inTrials()) trials.launch(pointer ?? origin);
+    else dropSeed(pointer ?? origin);
     return;
   }
   const offsets = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   const offset = offsets[event.key];
   if (!offset) return;
   event.preventDefault();
-  const point = pointer ?? [0, 0];
+  const point = pointer ?? origin;
   const bounds = [view.xMax, view.yMax];
-  setPointer(point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * 0.25 / state.zoom))));
+  const step = inTrials() ? 0.12 : 0.25 / state.zoom;
+  setPointer(point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * step))));
+});
+
+document.addEventListener("keydown", (event) => {
+  if (!inTrials() || event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.target.matches("input")) return;
+  if (event.key.toLowerCase() === "f") trials.flip();
+  if (event.key.toLowerCase() === "r") trials.reset();
+  if (event.key === " " && event.target === fieldCanvas && trials.running) {
+    event.preventDefault();
+    trials.togglePause();
+  }
 });
 
 seedCount();
-setView();
-syncPlay();
+trials.reset();
+setMode("trials");
 new ResizeObserver(setView).observe(plot);
