@@ -51,6 +51,71 @@ const sandboxLayers = (() => {
     return { canvas, limit };
   }
 
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+  function interpolate(a, b, weight) {
+    return [a[0] + (b[0] - a[0]) * weight, a[1] + (b[1] - a[1]) * weight];
+  }
+
+  function cellSegments(values) {
+    if (values.some((value) => !Number.isFinite(value))) return [];
+    const scale = Math.max(...values.map(Math.abs));
+    if (scale === 0) return [];
+    const scalar = values.map((value) => {
+      const normalized = value / scale;
+      return Math.abs(normalized) < 1e-14 ? 0 : normalized;
+    });
+    const segments = [];
+    const zeroEdges = [];
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      if (scalar[i] === 0 && scalar[j] === 0) {
+        zeroEdges.push(i);
+        segments.push([corners[i], corners[j]]);
+      }
+    }
+    if (zeroEdges.length === 1) {
+      // A zero edge and its opposite sign change form a second branch.
+      const edge = zeroEdges[0];
+      const first = (edge + 3) % 4;
+      const second = (edge + 2) % 4;
+      if (scalar[first] * scalar[second] < 0) {
+        const weight = scalar[first] / (scalar[first] - scalar[second]);
+        segments.push([
+          interpolate(corners[first], corners[second], weight),
+          interpolate(corners[edge], corners[(edge + 1) % 4], weight),
+        ]);
+      }
+    }
+    if (zeroEdges.length) return segments;
+
+    const crossings = [];
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      if ((scalar[i] < 0) !== (scalar[j] < 0)) {
+        const weight = scalar[i] / (scalar[i] - scalar[j]);
+        crossings.push(interpolate(corners[i], corners[j], weight));
+      }
+    }
+    if (crossings.length === 4) {
+      // The bilinear saddle determines whether strands cross or bend apart.
+      const [a, topRight, bottomRight, bottomLeft] = scalar;
+      const b = topRight - a;
+      const c = bottomLeft - a;
+      const twist = bottomRight - topRight - bottomLeft + a;
+      const saddle = a - b * c / twist;
+      if (Math.abs(saddle) < 1e-8) {
+        const center = [-c / twist, -b / twist];
+        return crossings.map((point) => [point, center]);
+      }
+      if ((saddle < 0) !== (a < 0)) crossings.push(crossings.shift());
+    }
+    for (let i = 0; i + 1 < crossings.length; i += 2) {
+      segments.push([crossings[i], crossings[i + 1]]);
+    }
+    return segments;
+  }
+
   function contours(field, view) {
     const columns = 56;
     const rows = 2 * Math.max(14, Math.min(44, Math.round(28 * view.height / view.width)));
@@ -60,28 +125,16 @@ const sandboxLayers = (() => {
       const y = (1 - 2 * row / rows) * view.yMax;
       return field(x, y);
     }));
+    const cellWidth = view.width / columns;
+    const cellHeight = view.height / rows;
     for (let row = 0; row < rows; row++) {
       for (let column = 0; column < columns; column++) {
-        const nodes = [[column, row], [column + 1, row], [column + 1, row + 1], [column, row + 1]];
-        const values = nodes.map(([x, y]) => samples[y][x]);
+        const values = corners.map(([x, y]) => samples[row + y][column + x]);
         for (let axis = 0; axis < 2; axis++) {
-          const scalar = values.map((value) => value[axis]);
-          if (scalar.some((value) => !Number.isFinite(value))) continue;
-          const crossings = [];
-          for (let i = 0; i < 4; i++) {
-            const j = (i + 1) % 4;
-            if ((scalar[i] < 0) === (scalar[j] < 0)) continue;
-            const weight = scalar[i] / (scalar[i] - scalar[j]);
-            const x = nodes[i][0] + (nodes[j][0] - nodes[i][0]) * weight;
-            const y = nodes[i][1] + (nodes[j][1] - nodes[i][1]) * weight;
-            crossings.push([x * view.width / columns, y * view.height / rows]);
-          }
-          if (crossings.length === 4 && (scalar.reduce((total, value) => total + value, 0) < 0) !== (scalar[0] < 0)) {
-            crossings.push(crossings.shift());
-          }
-          for (let i = 0; i + 1 < crossings.length; i += 2) {
-            paths[axis].moveTo(...crossings[i]);
-            paths[axis].lineTo(...crossings[i + 1]);
+          const segments = cellSegments(values.map((vector) => vector[axis]));
+          for (const [[x1, y1], [x2, y2]] of segments) {
+            paths[axis].moveTo((column + x1) * cellWidth, (row + y1) * cellHeight);
+            paths[axis].lineTo((column + x2) * cellWidth, (row + y2) * cellHeight);
           }
         }
       }
