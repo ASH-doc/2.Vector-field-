@@ -1,0 +1,651 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const plot = $("plot");
+const fieldCanvas = $("field");
+const gridCanvas = $("grid");
+const ink = fieldCanvas.getContext("2d");
+const paper = gridCanvas.getContext("2d");
+const inputs = [$("component-x"), $("component-y")];
+const presetButtons = [...document.querySelectorAll("[data-preset]")];
+
+const presets = {
+  vortex: ["-y", "x"],
+  saddle: ["x", "-y"],
+  source: ["x", "y"],
+  sink: ["-x", "-y"],
+  wave: ["1", "sin(x)"],
+  custom: ["sin(y)", "cos(x)"],
+};
+
+const state = {
+  preset: "vortex",
+  equation: presets.vortex,
+  field: presets.vortex.map(fieldMath.compile),
+  density: Number($("density").value),
+  scale: Number($("scale").value),
+  coloring: $("coloring").checked,
+  streamlines: $("streamlines").checked,
+  playing: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+  zoom: 1,
+};
+let customEquation = presets.custom;
+let view;
+let maxMagnitude = 1;
+let seeds = [];
+let particles = [];
+let pointer = null;
+let frame = 0;
+let lastFrame = 0;
+let toastTimeout;
+let streamlinePaths = null;
+const palette = [
+  [0, [85, 217, 233]],
+  [0.33, [103, 146, 255]],
+  [0.65, [173, 122, 255]],
+  [1, [250, 155, 146]],
+];
+
+function format(value, digits = 2) {
+  if (!Number.isFinite(value)) return "—";
+  if (Math.abs(value) >= 1e4 || (value !== 0 && Math.abs(value) < 0.005)) return value.toExponential(1);
+  return value.toFixed(digits).replace(/\.?0+$/, "").replace(/^−?0$|^-0$/, "0").replace("-", "−");
+}
+
+function vector(x, y) {
+  return [state.field[0](x, y), state.field[1](x, y)];
+}
+
+function unitVector(x, y) {
+  const [vx, vy] = vector(x, y);
+  const magnitude = Math.hypot(vx, vy);
+  return Number.isFinite(magnitude) && magnitude > 1e-10 ? [vx / magnitude, vy / magnitude] : [0, 0];
+}
+
+function pixel(x, y) {
+  return [view.width / 2 + x * view.unit, view.height / 2 - y * view.unit];
+}
+
+function world(x, y) {
+  return [(x - view.width / 2) / view.unit, (view.height / 2 - y) / view.unit];
+}
+
+function withinView(x, y, margin = 0) {
+  return Math.abs(x) <= view.xMax + margin && Math.abs(y) <= view.yMax + margin;
+}
+
+function color(magnitude, alpha = 1) {
+  if (!state.coloring) return `rgba(123, 194, 245, ${alpha})`;
+  const fraction = Math.min(1, magnitude / maxMagnitude);
+  const upper = palette.findIndex(([stop]) => fraction <= stop);
+  const [end, to] = palette[Math.max(1, upper)];
+  const [start, from] = palette[Math.max(1, upper) - 1];
+  const mix = (fraction - start) / (end - start);
+  const rgb = from.map((value, i) => Math.round(value + (to[i] - value) * mix));
+  return `rgba(${rgb.join(", ")}, ${alpha})`;
+}
+
+function sampleMagnitude() {
+  let maximum = 0;
+  for (let col = 0; col <= 32; col++) {
+    for (let row = 0; row <= 24; row++) {
+      const x = view.xMax * (col / 16 - 1);
+      const y = view.yMax * (row / 12 - 1);
+      const magnitude = Math.hypot(...vector(x, y));
+      if (Number.isFinite(magnitude)) maximum = Math.max(maximum, magnitude);
+    }
+  }
+  maxMagnitude = maximum || 1;
+  $("legend-max").textContent = format(maximum, 1);
+  $("legend").hidden = !state.coloring;
+}
+
+function drawGrid() {
+  const { width, height, unit } = view;
+  paper.lineWidth = 1;
+  paper.lineCap = "butt";
+  const background = paper.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, Math.hypot(width, height) * 0.55);
+  background.addColorStop(0, "#102139");
+  background.addColorStop(0.5, "#0e192c");
+  background.addColorStop(1, "#0b1321");
+  paper.fillStyle = background;
+  paper.fillRect(0, 0, width, height);
+
+  const step = state.zoom > 2.2 ? 0.25 : state.zoom > 1.5 ? 0.5 : state.zoom < 0.74 ? 2 : 1;
+  const labelStep = step * (unit * step < 65 ? 2 : 1);
+  paper.font = '12px "SFMono-Regular", Consolas, monospace';
+  paper.textBaseline = "middle";
+
+  for (let i = Math.ceil(-view.xMax / step); i * step <= view.xMax; i++) {
+    if (!i) continue;
+    const x = i * step;
+    const [px] = pixel(x, 0);
+    drawLine(px, 0, px, height, "#6f8db52a");
+    if (x % labelStep === 0 && px > 15 && px < width - 18) {
+      paper.fillStyle = "#8194b2";
+      paper.textAlign = "center";
+      paper.fillText(format(x), px, height / 2 + 15);
+    }
+  }
+
+  for (let i = Math.ceil(-view.yMax / step); i * step <= view.yMax; i++) {
+    if (!i) continue;
+    const y = i * step;
+    const [, py] = pixel(0, y);
+    drawLine(0, py, width, py, "#6f8db52a");
+    if (y % labelStep === 0 && py > 17 && py < height - 12) {
+      paper.fillStyle = "#8194b2";
+      paper.textAlign = "right";
+      paper.fillText(format(y), width / 2 - 9, py);
+    }
+  }
+
+  drawLine(width / 2, 0, width / 2, height, "#95acd071");
+  drawLine(0, height / 2, width, height / 2, "#95acd071");
+  paper.fillStyle = "#a9bedb";
+  paper.textAlign = "left";
+  paper.fillText("y", width / 2 + 10, 14);
+  paper.fillText("0", width / 2 + 8, height / 2 + 15);
+  paper.textAlign = "right";
+  paper.fillText("x", width - 11, height / 2 - 10);
+}
+
+function drawLine(x1, y1, x2, y2, stroke) {
+  paper.strokeStyle = stroke;
+  paper.beginPath();
+  paper.moveTo(x1, y1);
+  paper.lineTo(x2, y2);
+  paper.stroke();
+}
+
+function traceDirection(origin, direction) {
+  const points = [];
+  let [x, y] = origin;
+  const distance = 4.5 / view.unit;
+  const steps = Math.ceil(Math.hypot(view.width, view.height) * 2 / 4.5);
+  for (let i = 0; i < steps; i++) {
+    const next = fieldMath.step(x, y, direction * distance, unitVector);
+    const change = Math.hypot(next[0] - x, next[1] - y);
+    if (change < distance * 0.08 || !withinView(...next, distance * 2)) break;
+    [x, y] = next;
+    if (i >= 7 && Math.hypot(x - origin[0], y - origin[1]) < distance * 0.83) {
+      points.push(origin);
+      return { points, closed: true };
+    }
+    points.push(next);
+  }
+  return { points, closed: false };
+}
+
+function trace(origin) {
+  const forward = traceDirection(origin, 1);
+  if (forward.closed) return [origin, ...forward.points];
+  const backward = traceDirection(origin, -1);
+  return [...backward.points.reverse(), origin, ...forward.points];
+}
+
+function makeStreamlinePaths() {
+  const { width, height } = view;
+  const spacing = Math.max(19, Math.min(36, width / 26));
+  const cellSize = spacing / 2;
+  const marks = new Map();
+  const candidates = [];
+  const paths = new Map();
+  for (let x = spacing; x < width / 2; x += spacing) {
+    candidates.push([width / 2 + x, height / 2], [width / 2 - x, height / 2]);
+  }
+  for (let y = spacing; y < height; y += spacing) {
+    for (let x = spacing; x < width; x += spacing) candidates.push([x, y]);
+  }
+  const key = (x, y) => `${x},${y}`;
+  function marked(px, py) {
+    const col = Math.floor(px / cellSize);
+    const row = Math.floor(py / cellSize);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const points = marks.get(key(col + dx, row + dy)) ?? [];
+        if (points.some(([x, y]) => Math.hypot(px - x, py - y) < spacing * 0.70)) return true;
+      }
+    }
+    return false;
+  }
+  for (const [px, py] of candidates) {
+    if (marked(px, py)) continue;
+    const points = trace(world(px, py));
+    if (points.length < 5) continue;
+    for (let i = 0; i < points.length; i++) {
+      const [x, y] = pixel(...points[i]);
+      const cell = key(Math.floor(x / cellSize), Math.floor(y / cellSize));
+      if (!marks.has(cell)) marks.set(cell, []);
+      marks.get(cell).push([x, y]);
+      if (i > 0) {
+        const [prevX, prevY] = pixel(...points[i - 1]);
+        const magnitude = Math.hypot(...vector(...points[i]));
+        if (!Number.isFinite(magnitude)) continue;
+        const band = Math.round(Math.min(1, magnitude / maxMagnitude) * 28);
+        if (!paths.has(band)) paths.set(band, new Path2D());
+        const path = paths.get(band);
+        path.moveTo(prevX, prevY);
+        path.lineTo(x, y);
+      }
+    }
+  }
+  return paths;
+}
+
+function drawStreamlines() {
+  streamlinePaths ??= makeStreamlinePaths();
+  paper.lineWidth = 0.95;
+  paper.lineCap = "round";
+  for (const [band, path] of streamlinePaths) {
+    paper.strokeStyle = color(band / 28 * maxMagnitude, 0.25);
+    paper.stroke(path);
+  }
+}
+
+function drawArrows() {
+  const gap = view.width / state.density;
+  const step = gap / view.unit;
+  const cols = Math.floor((view.width / 2 - 9) / gap);
+  const rows = Math.floor((view.height / 2 - 9) / gap);
+  paper.lineWidth = Math.max(0.9, Math.min(1.48, gap / 23));
+  paper.lineCap = "round";
+  paper.lineJoin = "round";
+  for (let col = -cols; col <= cols; col++) {
+    for (let row = -rows; row <= rows; row++) {
+      const x = col * step;
+      const y = row * step;
+      const [vx, vy] = vector(x, y);
+      const magnitude = Math.hypot(vx, vy);
+      if (!Number.isFinite(magnitude)) continue;
+      const [px, py] = pixel(x, y);
+      if (magnitude < 1e-10) {
+        paper.fillStyle = color(0, 0.78);
+        paper.beginPath();
+        paper.arc(px, py, 1.6, 0, Math.PI * 2);
+        paper.fill();
+        continue;
+      }
+      const dx = vx / magnitude;
+      const dy = -vy / magnitude;
+      const fraction = Math.min(1, magnitude / maxMagnitude);
+      const length = Math.min(1.12, (0.25 + 0.58 * Math.sqrt(fraction)) * state.scale) * gap;
+      const head = Math.min(6, length * 0.34);
+      const tipX = px + dx * length * 0.55;
+      const tipY = py + dy * length * 0.55;
+      paper.strokeStyle = color(magnitude, 0.93);
+      paper.beginPath();
+      paper.moveTo(px - dx * length * 0.45, py - dy * length * 0.45);
+      paper.lineTo(tipX, tipY);
+      paper.moveTo(tipX - dx * head - dy * head * 0.59, tipY - dy * head + dx * head * 0.59);
+      paper.lineTo(tipX, tipY);
+      paper.lineTo(tipX - dx * head + dy * head * 0.59, tipY - dy * head - dx * head * 0.59);
+      paper.stroke();
+    }
+  }
+}
+
+function redrawPlot({ resample = false, retrace = false } = {}) {
+  if (!view) return;
+  if (resample) sampleMagnitude();
+  if (retrace) streamlinePaths = null;
+  drawGrid();
+  if (state.streamlines) drawStreamlines();
+  drawArrows();
+  if (retrace && state.streamlines) {
+    for (const seed of seeds) seed.line = seedPath(seed.origin);
+  }
+  updateReadout();
+  drawMotion();
+}
+
+function setView() {
+  const width = plot.clientWidth;
+  const height = plot.clientHeight;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  if (!width || !height) return;
+  const unit = Math.min(width / 16, height / 9.5) * state.zoom;
+  view = { width, height, unit, xMax: width / unit / 2, yMax: height / unit / 2 };
+  for (const [canvas, context] of [[gridCanvas, paper], [fieldCanvas, ink]]) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  }
+  if (pointer && !withinView(...pointer)) pointer = null;
+  if (!particles.length) resetAmbient();
+  redrawPlot({ resample: true, retrace: true });
+}
+
+function makeParticle() {
+  return {
+    point: [(Math.random() * 2 - 1) * view.xMax, (Math.random() * 2 - 1) * view.yMax],
+    trail: [],
+    life: 3 + Math.random() * 5,
+  };
+}
+
+function resetAmbient() {
+  if (view) particles = Array.from({ length: 46 }, makeParticle);
+}
+
+function nextParticlePoint([x, y], elapsed) {
+  const magnitude = Math.hypot(...vector(x, y));
+  if (!Number.isFinite(magnitude)) return [NaN, NaN];
+  const speed = elapsed * 2.8 / maxMagnitude;
+  const safeTime = Math.min(speed, 0.18 / Math.max(magnitude, 1e-10));
+  return fieldMath.step(x, y, safeTime, vector);
+}
+
+function advance(particle, elapsed, length) {
+  const next = nextParticlePoint(particle.point, elapsed);
+  if (!withinView(...next, 0.12)) return false;
+  if (Math.hypot(next[0] - particle.point[0], next[1] - particle.point[1]) > 0.0001) {
+    particle.trail.push(particle.point);
+    if (particle.trail.length > length) particle.trail.shift();
+  }
+  particle.point = next;
+  return true;
+}
+
+function drawPath(context, points) {
+  if (points.length < 2) return;
+  context.beginPath();
+  context.moveTo(...pixel(...points[0]));
+  for (let i = 1; i < points.length; i++) context.lineTo(...pixel(...points[i]));
+  context.stroke();
+}
+
+function seedPath(origin) {
+  const points = trace(origin);
+  const path = new Path2D();
+  path.moveTo(...pixel(...points[0]));
+  for (let i = 1; i < points.length; i++) path.lineTo(...pixel(...points[i]));
+  return path;
+}
+
+function drawParticle(particle, userPlaced) {
+  const [px, py] = pixel(...particle.point);
+  const magnitude = Math.hypot(...vector(...particle.point));
+  if (!Number.isFinite(magnitude)) return;
+  const trail = particle.trail;
+  if (trail.length) {
+    const [startX, startY] = pixel(...trail[0]);
+    if (Math.hypot(startX - px, startY - py) > 0.2) {
+      const fade = ink.createLinearGradient(startX, startY, px, py);
+      fade.addColorStop(0, "transparent");
+      fade.addColorStop(1, color(magnitude, userPlaced ? 0.95 : 0.64));
+      ink.strokeStyle = fade;
+      ink.lineWidth = userPlaced ? 2.5 : 1.4;
+      drawPath(ink, [...trail, particle.point]);
+    }
+  }
+  ink.fillStyle = userPlaced ? "#eaffff" : color(magnitude, 0.88);
+  ink.beginPath();
+  ink.arc(px, py, userPlaced ? 3.2 : 1.8, 0, Math.PI * 2);
+  ink.fill();
+}
+
+function drawMotion() {
+  if (!view) return;
+  ink.clearRect(0, 0, view.width, view.height);
+  ink.lineCap = "round";
+  ink.lineJoin = "round";
+
+  for (const particle of particles) drawParticle(particle, false);
+  for (const seed of seeds) {
+    if (state.streamlines && seed.line) {
+      ink.strokeStyle = "#a0eaff90";
+      ink.lineWidth = 1.4;
+      ink.stroke(seed.line);
+    }
+    const [px, py] = pixel(...seed.origin);
+    ink.beginPath();
+    ink.arc(px, py, 5, 0, Math.PI * 2);
+    ink.strokeStyle = "#a5ebff";
+    ink.lineWidth = 1.3;
+    ink.stroke();
+    if (seed.active) drawParticle(seed, true);
+  }
+  if (pointer) {
+    const [px, py] = pixel(...pointer);
+    ink.beginPath();
+    ink.moveTo(px - 6, py);
+    ink.lineTo(px + 6, py);
+    ink.moveTo(px, py - 6);
+    ink.lineTo(px, py + 6);
+    ink.strokeStyle = "#f0f9ff";
+    ink.lineWidth = 1.15;
+    ink.stroke();
+  }
+}
+
+function animate(time) {
+  const elapsed = lastFrame ? Math.min((time - lastFrame) / 1000, 0.04) : 0;
+  lastFrame = time;
+  if (elapsed && view) {
+    for (let i = 0; i < particles.length; i++) {
+      const particle = particles[i];
+      particle.life -= elapsed;
+      if (particle.life <= 0 || !advance(particle, elapsed, 20)) particles[i] = makeParticle();
+    }
+    for (const seed of seeds) {
+      if (seed.active) seed.active = advance(seed, elapsed, 36);
+    }
+    drawMotion();
+  }
+  frame = requestAnimationFrame(animate);
+}
+
+function syncPlay() {
+  const label = state.playing ? "Pause" : "Play";
+  $("play").querySelector("span").textContent = label;
+  $("play").querySelector("use").setAttribute("href", state.playing ? "#i-pause" : "#i-play");
+  if (state.playing && !frame) frame = requestAnimationFrame(animate);
+  if (!state.playing) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    lastFrame = 0;
+  }
+}
+
+function updateReadout() {
+  const inspect = $("inspect");
+  inspect.hidden = !pointer;
+  if (!pointer) return;
+  const [vx, vy] = vector(...pointer);
+  const magnitude = Math.hypot(vx, vy);
+  $("inspect-point").textContent = `(${pointer.map((n) => format(n)).join(", ")})`;
+  $("inspect-vector").textContent = Number.isFinite(magnitude) ? `F = ⟨${format(vx)}, ${format(vy)}⟩` : "F is undefined";
+  $("inspect-mag").textContent = `|F| = ${format(magnitude)}`;
+  const [px, py] = pixel(...pointer);
+  const width = inspect.offsetWidth;
+  const height = inspect.offsetHeight;
+  inspect.style.left = `${Math.max(4, Math.min(view.width - width - 4, px + (px + width + 15 > view.width ? -width - 13 : 13)))}px`;
+  inspect.style.top = `${Math.max(4, py > height + 12 ? py - height - 11 : py + 12)}px`;
+}
+
+function setPointer(point) {
+  pointer = point;
+  updateReadout();
+  if (!state.playing) drawMotion();
+}
+
+function seedCount() {
+  $("seed-count").textContent = `${seeds.length} ${seeds.length === 1 ? "seed" : "seeds"}`;
+  $("clear").disabled = seeds.length === 0;
+}
+
+function dropSeed(point) {
+  if (!withinView(...point)) return;
+  const seed = { origin: point, point, active: true, trail: [] };
+  if (state.streamlines) seed.line = seedPath(point);
+  seeds.push(seed);
+  if (seeds.length > 60) seeds.shift();
+  seedCount();
+  drawMotion();
+}
+
+function activatePreset(preset) {
+  state.preset = preset;
+  for (const button of presetButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.preset === preset));
+  }
+}
+
+function applyEquation(preset) {
+  const expressions = inputs.map((input) => input.value.trim());
+  const problems = [];
+  const field = expressions.map((expression, i) => {
+    try {
+      const component = fieldMath.compile(expression);
+      inputs[i].removeAttribute("aria-invalid");
+      return component;
+    } catch (error) {
+      inputs[i].setAttribute("aria-invalid", "true");
+      problems.push(`F${i === 0 ? "ₓ" : "ᵧ"} · ${error.message}`);
+      return null;
+    }
+  });
+  const error = $("error");
+  error.hidden = problems.length === 0;
+  $("export").disabled = problems.length > 0;
+  if (problems.length) {
+    error.textContent = `${problems.join(" ")} Showing the last valid field.`;
+    for (const button of presetButtons) button.setAttribute("aria-pressed", "false");
+    return;
+  }
+  activatePreset(preset);
+  if (preset === "custom") customEquation = expressions;
+  state.equation = expressions;
+  state.field = field;
+  const equation = `F(x, y) = ⟨${expressions.join(", ").replaceAll("-", "−")}⟩`;
+  $("equation").textContent = equation;
+  $("equation").title = equation;
+  resetAmbient();
+  for (const seed of seeds) Object.assign(seed, { point: seed.origin, trail: [], active: true });
+  redrawPlot({ resample: true, retrace: true });
+}
+
+function setZoom(zoom) {
+  state.zoom = Math.max(0.5, Math.min(4, zoom));
+  $("zoom-in").disabled = state.zoom >= 4;
+  $("zoom-out").disabled = state.zoom <= 0.5;
+  particles = [];
+  setView();
+}
+
+function bindRange(id, label) {
+  const input = $(id);
+  function update() {
+    const value = Number(input.value);
+    state[id] = value;
+    $(`${id}-value`).textContent = label(value);
+    const fill = (value - Number(input.min)) / (Number(input.max) - Number(input.min));
+    input.style.setProperty("--fill", `${fill * 100}%`);
+  }
+  update();
+  input.addEventListener("input", () => {
+    update();
+    redrawPlot();
+  });
+}
+
+function exportSettings() {
+  const data = {
+    version: 1,
+    equation: { x: state.equation[0], y: state.equation[1] },
+    preset: state.preset,
+    view: {
+      arrowDensity: state.density,
+      vectorScale: state.scale,
+      magnitudeColoring: state.coloring,
+      streamlines: state.streamlines,
+      zoom: state.zoom,
+      playing: state.playing,
+      bounds: { x: [-view.xMax, view.xMax], y: [-view.yMax, view.yMax] },
+    },
+    seeds: seeds.map(({ origin: [x, y] }) => ({ x, y })),
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "field-lab-settings.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $("toast").hidden = false;
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => { $("toast").hidden = true; }, 2500);
+}
+
+function pointerWorld(event) {
+  const rect = fieldCanvas.getBoundingClientRect();
+  return world(event.clientX - rect.left, event.clientY - rect.top);
+}
+
+inputs.forEach((input) => input.addEventListener("input", () => applyEquation("custom")));
+for (const button of presetButtons) {
+  button.addEventListener("click", () => {
+    const preset = button.dataset.preset;
+    const expressions = preset === "custom" ? customEquation : presets[preset];
+    inputs.forEach((input, i) => { input.value = expressions[i]; });
+    applyEquation(preset);
+    if (preset === "custom") inputs[0].focus();
+  });
+}
+
+bindRange("density", String);
+bindRange("scale", (value) => `${value.toFixed(1)}×`);
+$("coloring").addEventListener("change", (event) => {
+  state.coloring = event.target.checked;
+  redrawPlot({ resample: true });
+});
+$("streamlines").addEventListener("change", (event) => {
+  state.streamlines = event.target.checked;
+  redrawPlot({ retrace: true });
+});
+
+$("play").addEventListener("click", () => {
+  state.playing = !state.playing;
+  syncPlay();
+});
+$("clear").addEventListener("click", () => {
+  seeds = [];
+  seedCount();
+  drawMotion();
+});
+$("zoom-in").addEventListener("click", () => setZoom(state.zoom * 1.25));
+$("zoom-out").addEventListener("click", () => setZoom(state.zoom / 1.25));
+$("zoom-reset").addEventListener("click", () => setZoom(1));
+$("export").addEventListener("click", exportSettings);
+fieldCanvas.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "touch") setPointer(pointerWorld(event));
+});
+fieldCanvas.addEventListener("pointerleave", () => setPointer(null));
+fieldCanvas.addEventListener("click", (event) => {
+  if (event.detail > 0) dropSeed(pointerWorld(event));
+});
+fieldCanvas.addEventListener("focus", () => {
+  if (fieldCanvas.matches(":focus-visible") && !pointer) setPointer([0, 0]);
+});
+fieldCanvas.addEventListener("blur", () => setPointer(null));
+fieldCanvas.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    dropSeed(pointer ?? [0, 0]);
+    return;
+  }
+  const offsets = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+  const offset = offsets[event.key];
+  if (!offset) return;
+  event.preventDefault();
+  const point = pointer ?? [0, 0];
+  const bounds = [view.xMax, view.yMax];
+  setPointer(point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * 0.25 / state.zoom))));
+});
+
+seedCount();
+setView();
+syncPlay();
+new ResizeObserver(setView).observe(plot);
