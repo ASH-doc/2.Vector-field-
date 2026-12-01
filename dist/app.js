@@ -48,12 +48,8 @@ let frame = 0;
 let lastFrame = 0;
 let toastTimeout;
 let streamlinePaths = null;
-const palette = [
-  [0, [103, 219, 232]],
-  [0.33, [99, 202, 172]],
-  [0.65, [203, 224, 132]],
-  [1, [249, 167, 127]],
-];
+const paletteStops = [0, 0.33, 0.65, 1];
+const sandboxColors = campaignSessions[0].colors;
 
 function format(value, digits = 2) {
   if (!Number.isFinite(value)) return "—";
@@ -86,9 +82,12 @@ function withinView(x, y, margin = 0) {
 function color(magnitude, alpha = 1) {
   if (!displaySettings().coloring) return `rgba(123, 194, 245, ${alpha})`;
   const fraction = Math.min(1, magnitude / maxMagnitude);
-  const upper = palette.findIndex(([stop]) => fraction <= stop);
-  const [end, to] = palette[Math.max(1, upper)];
-  const [start, from] = palette[Math.max(1, upper) - 1];
+  const upper = Math.max(1, paletteStops.findIndex((stop) => fraction <= stop));
+  const colors = inTrials() ? trials.session.colors : sandboxColors;
+  const end = paletteStops[upper];
+  const start = paletteStops[upper - 1];
+  const to = colors[upper];
+  const from = colors[upper - 1];
   const mix = (fraction - start) / (end - start);
   const rgb = from.map((value, i) => Math.round(value + (to[i] - value) * mix));
   return `rgba(${rgb.join(", ")}, ${alpha})`;
@@ -107,16 +106,19 @@ function sampleMagnitude() {
   maxMagnitude = maximum || 1;
   $("legend-max").textContent = format(maximum, 1);
   $("legend").hidden = !displaySettings().coloring;
+  const colors = inTrials() ? trials.session.colors : sandboxColors;
+  $("legend").querySelector(".gradient").style.background = `linear-gradient(90deg, ${colors.map((rgb, i) => `rgb(${rgb.join(", ")}) ${paletteStops[i] * 100}%`).join(", ")})`;
 }
 
 function drawGrid() {
   const { width, height, unit } = view;
   paper.lineWidth = 1;
   paper.lineCap = "butt";
+  const [bright, middle, dark, grid] = inTrials() ? trials.session.palette : campaignSessions[0].palette;
   const background = paper.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, Math.hypot(width, height) * 0.55);
-  background.addColorStop(0, "#15292b");
-  background.addColorStop(0.54, "#111e23");
-  background.addColorStop(1, "#0a1217");
+  background.addColorStop(0, bright);
+  background.addColorStop(0.54, middle);
+  background.addColorStop(1, dark);
   paper.fillStyle = background;
   paper.fillRect(0, 0, width, height);
 
@@ -130,7 +132,7 @@ function drawGrid() {
     if (!i) continue;
     const x = i * step;
     const [px] = pixel(x, 0);
-    drawLine(px, 0, px, height, "#75999027");
+    drawLine(px, 0, px, height, grid + "31");
     if (x % labelStep === 0 && px > 15 && px < width - 18) {
       paper.fillStyle = "#8194b2";
       paper.textAlign = "center";
@@ -142,7 +144,7 @@ function drawGrid() {
     if (!i) continue;
     const y = i * step;
     const [, py] = pixel(0, y);
-    drawLine(0, py, width, py, "#75999027");
+    drawLine(0, py, width, py, grid + "31");
     if (y % labelStep === 0 && py > 17 && py < height - 12) {
       paper.fillStyle = "#8194b2";
       paper.textAlign = "right";
@@ -150,8 +152,8 @@ function drawGrid() {
     }
   }
 
-  drawLine(width / 2, 0, width / 2, height, "#99bdb56e");
-  drawLine(0, height / 2, width, height / 2, "#99bdb56e");
+  drawLine(width / 2, 0, width / 2, height, grid + "88");
+  drawLine(0, height / 2, width, height / 2, grid + "88");
   paper.fillStyle = "#a9bedb";
   paper.textAlign = "left";
   paper.fillText("y", width / 2 + 10, 14);
@@ -627,7 +629,8 @@ function syncTrialField(resetAim = false) {
   $("plot-name").textContent = trials.level.name;
   const formula = trials.level.equation.join(", ").replaceAll("-", "−");
   setEquationPill(`F(x, y) = ${trials.sign < 0 ? "−" : ""}⟨${formula}⟩`);
-  redrawPlot({ resample: true, retrace: true });
+  if (resetAim) setView();
+  else redrawPlot({ resample: true, retrace: true });
   syncAnimation();
 }
 
@@ -726,12 +729,15 @@ fieldCanvas.addEventListener("keydown", (event) => {
   const offset = offsets[event.key];
   if (!offset) return;
   event.preventDefault();
-  const point = inTrials() ? trials.aimPoint : pointer ?? origin;
+  if (inTrials()) {
+    trials.nudge(offset, event.shiftKey);
+    return;
+  }
+  const point = pointer ?? origin;
   const bounds = [view.xMax, view.yMax];
-  const step = inTrials() ? 0.12 : 0.25 / state.zoom;
+  const step = 0.25 / state.zoom;
   const next = point.map((value, i) => Math.max(-bounds[i], Math.min(bounds[i], value + offset[i] * step)));
-  if (inTrials()) trials.aim(next);
-  else setPointer(next);
+  setPointer(next);
 });
 
 document.addEventListener("keydown", (event) => {

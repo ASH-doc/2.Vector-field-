@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c101b">
-  <meta name="description" content="Fly eight vector-field courses or build a field of your own in the sandbox.">
+  <meta name="description" content="Fly 50 vector-field chapters across five sessions, train in Flight School, or build a field in the sandbox.">
   <title>Field Lab · Flow Trials</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231f324d'/%3E%3Cpath d='M9 29l8-8m0 0v5m0-5h-5m6-2 10-10m0 0v6m0-6h-6m0 21 9-9m0 0v5m0-5h-5' fill='none' stroke='%237cdaff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
   <script defer src="math.js"></script>
+  <script defer src="campaign.js"></script>
   <script defer src="trials.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -38,6 +39,7 @@
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.3.9-4.5 4.4 1 6.3-5.6-3-5.6 3 1-6.3L3 9.6l6.3-.9Z"/></symbol>
     <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M13 2 5 13h6l-1 9 9-12h-6Z"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -48,13 +50,13 @@
         <button type="button" id="mode-sandbox" aria-pressed="false"><svg><use href="#i-function"/></svg>Sandbox</button>
       </nav>
       <div class="topbar-actions">
-        <div class="star-total" id="star-total" aria-label="Campaign stars"><svg><use href="#i-star"/></svg><strong id="star-count">0 / 24</strong></div>
+        <div class="star-total" id="star-total" aria-label="Campaign stars"><svg><use href="#i-star"/></svg><strong id="star-count">0 / 150</strong></div>
         <button id="export" class="button export" type="button" aria-label="Export settings" hidden><svg><use href="#i-download"/></svg><span>Export settings</span></button>
       </div>
     </div>
   </header>
 
-  <main class="workspace" id="workspace" data-mode="trials">
+  <main class="workspace" id="workspace" data-mode="trials" data-session="slipstream">
     <div id="sandbox-intro" class="intro" hidden>
       <h1>Field Sandbox</h1>
       <p>Write a vector equation and see how it moves particles through the plane.</p>
@@ -65,11 +67,16 @@
         <div class="rail-intro">
           <h1>Flow <em>Trials</em></h1>
           <div class="campaign-progress">
-            <strong id="campaign-count">0 / 8 cleared</strong>
+            <strong id="campaign-count">0 / 50 chapters</strong>
             <div id="campaign-track" class="campaign-track" aria-hidden="true"></div>
           </div>
         </div>
-        <nav class="levels" aria-label="Course selection">
+        <nav id="trial-sessions" class="session-nav" aria-label="Flight School and campaign sessions"></nav>
+        <nav class="levels" aria-label="Chapter selection">
+          <div class="session-brief">
+            <div class="session-title"><h2 id="session-name">Slipstream</h2><span id="session-progress">0 / 10 cleared</span></div>
+            <p id="session-rule"></p>
+          </div>
           <ol id="trial-levels" class="level-list"></ol>
         </nav>
       </aside>
@@ -77,8 +84,8 @@
       <section class="panel plot-panel" aria-labelledby="plot-heading">
         <div class="plot-header">
           <div class="plot-title">
-            <div id="trial-course" class="course-code">Course 01 <span></span> Vortex</div>
-            <h2 id="plot-heading"><svg><use href="#i-plot"/></svg><span id="plot-name">First Orbit</span></h2>
+            <div id="trial-course" class="course-code">Session 01 <span></span> Chapter 01</div>
+            <h2 id="plot-heading"><svg><use href="#i-plot"/></svg><span id="plot-name">First Light</span></h2>
             <p id="trial-brief" class="trial-brief"></p>
           </div>
           <div id="trial-hud" class="trial-hud">
@@ -96,6 +103,11 @@
               <span>Time left</span>
               <output id="trial-time">12.0 s</output>
               <span class="time-track"><span id="trial-time-bar"></span></span>
+            </div>
+            <div class="hud-item difficulty" id="difficulty" title="Estimated clear rate of one uniformly random aim point, with the required relay action taken.">
+              <span>Random aim</span>
+              <strong id="trial-clear-rate">~90%</strong>
+              <small>clear rate</small>
             </div>
           </div>
         </div>
@@ -145,6 +157,17 @@
           <p id="trial-status" class="trial-status" role="status"></p>
           <div class="flight-tools" aria-label="Flight controls">
             <label class="trial-guide"><input type="checkbox" id="trial-guide" checked> Aim guide</label>
+            <details class="fine-aim" id="fine-aim">
+              <summary id="fine-aim-open" class="button" aria-label="Fine aim" title="Fine aim"><svg><use href="#i-target"/></svg><span>Fine aim</span></summary>
+              <div class="fine-aim-panel">
+                <h3>Fine aim</h3>
+                <div class="fine-aim-axis"><label for="aim-x">Horizontal offset</label><output id="aim-x-value" for="aim-x">0.000</output></div>
+                <input id="aim-x" type="range" min="-0.78" max="0.78" step="0.002" value="0">
+                <div class="fine-aim-axis"><label for="aim-y">Vertical offset</label><output id="aim-y-value" for="aim-y">0.000</output></div>
+                <input id="aim-y" type="range" min="-0.78" max="0.78" step="0.002" value="0">
+                <button id="aim-center" type="button" class="button">Center aim</button>
+              </div>
+            </details>
             <button type="button" id="trial-pause" class="button utility" aria-label="Pause" title="Pause" disabled><svg><use href="#i-pause"/></svg></button>
             <button type="button" id="trial-reset" class="button utility" aria-label="Restart course" title="Restart course"><svg><use href="#i-reset"/></svg></button>
           </div>

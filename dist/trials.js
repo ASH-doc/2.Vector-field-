@@ -1,11 +1,8 @@
 "use strict";
 
-const trialBoundary = 5;
-const launchBudget = 3;
-const progressKey = "field-lab-trials-v1";
 const polar = (radius, degrees) => [radius * Math.cos(degrees * Math.PI / 180), radius * Math.sin(degrees * Math.PI / 180)];
 
-const trialLevels = [
+const trainingLevels = [
   {
     name: "First Orbit",
     field: "Vortex",
@@ -98,52 +95,97 @@ const trialLevels = [
   },
 ];
 
+const trialLevels = [
+  ...trainingLevels.map((level, i) => ({ ...level, session: "training", chapter: i + 1 })),
+  ...campaignLevels,
+];
+
 function createTrials({ onField, onDraw, onEnterPlot }) {
   const ui = (id) => document.getElementById(id);
-  const markerRadius = 0.53;
-  const launchRadius = 0.78;
-  const svg = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-  let scores = Array(trialLevels.length).fill(0);
+  const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const sessions = new Map(campaignSessions.map((session) => [session.id, session]));
+  const progressKey = "field-lab-campaign-v2";
+  const { launchRadius, boundary } = flight;
+  const trainingCount = trainingLevels.length;
+  const cleanScores = (values, size) => Array.from({ length: size }, (_, i) => {
+    const score = values?.[i];
+    return Number.isInteger(score) && score >= 0 && score <= 3 ? score : 0;
+  });
+  let scores;
   try {
     const saved = JSON.parse(localStorage.getItem(progressKey));
-    if (Array.isArray(saved)) scores = scores.map((_, i) => Number.isInteger(saved[i]) && saved[i] >= 0 && saved[i] <= 3 ? saved[i] : 0);
+    const previous = saved?.training ?? JSON.parse(localStorage.getItem("field-lab-trials-v1"));
+    scores = [...cleanScores(previous, trainingCount), ...cleanScores(saved?.campaign, campaignLevels.length)];
   } catch {
-    // The campaign remains playable when browser storage is unavailable.
+    scores = Array(trialLevels.length).fill(0);
   }
 
-  let index = Math.min(scores.indexOf(0) === -1 ? 0 : scores.indexOf(0), trialLevels.length - 1);
-  let field = trialLevels[index].equation.map(fieldMath.compile);
-  let sign = 1;
+  function campaignStart() {
+    const next = scores.findIndex((score, i) => i >= trainingCount && score === 0);
+    return next === -1 ? trainingCount : next;
+  }
+
+  let index = campaignStart();
+  let selectedSession = trialLevels[index].session;
+  let field = flight.compile(trialLevels[index]);
   let attempt;
   let previewOrigin;
   let preview;
-  let previewBlocked;
-  let previewGates;
   let lastTime = "";
 
   const level = () => trialLevels[index];
-  const unlocked = (i) => i === 0 || scores[i - 1] > 0;
-  const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  const inPad = (point) => point && distance(point, level().start) <= launchRadius;
-  const vector = (x, y) => [sign * field[0](x, y), sign * field[1](x, y)];
-  const outOfBounds = ([x, y]) => Math.max(Math.abs(x), Math.abs(y)) > trialBoundary;
-  const hitsHazard = (point) => level().hazards.some(([x, y, radius]) => distance(point, [x, y]) <= radius);
+  const session = () => sessions.get(level().session);
+  const launches = () => level().shots ?? (["gravity", "horizon"].includes(level().session) ? 4 : 3);
+  const unlocked = (i) => i === 0 || i === trainingCount || scores[i - 1] > 0;
+  const inPad = (point) => point && Math.hypot(point[0] - level().start[0], point[1] - level().start[1]) <= launchRadius;
+  const timePassed = () => attempt.shot.tick * flight.step;
+  const vector = (x, y) => {
+    const [vx, vy] = field(x, y);
+    const sign = attempt?.shot.sign ?? 1;
+    return [sign * vx, sign * vy];
+  };
 
   function starsMarkup(count) {
-    return Array.from({ length: 3 }, (_, i) => `<span class="${i < count ? "earned" : ""}">${svg("star")}</span>`).join("");
+    return Array.from({ length: 3 }, (_, i) => `<span class="${i < count ? "earned" : ""}">${icon("star")}</span>`).join("");
+  }
+
+  function showActiveInList() {
+    const list = ui("trial-levels");
+    const active = list.querySelector('[aria-current="step"]');
+    if (!active || list.scrollHeight <= list.clientHeight) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    if (itemRect.top < listRect.top) list.scrollTop += itemRect.top - listRect.top - 3;
+    if (itemRect.bottom > listRect.bottom) list.scrollTop += itemRect.bottom - listRect.bottom + 5;
   }
 
   function syncCampaign() {
-    ui("campaign-count").textContent = `${scores.filter(Boolean).length} / ${scores.length} cleared`;
-    ui("star-count").textContent = `${scores.reduce((total, score) => total + score, 0)} / ${scores.length * 3}`;
-    ui("campaign-track").innerHTML = scores.map((score) => `<span class="${score ? "filled" : ""}"></span>`).join("");
-    ui("trial-levels").innerHTML = trialLevels.map((item, i) => {
+    const chapterScores = scores.slice(trainingCount);
+    ui("campaign-count").textContent = `${chapterScores.filter(Boolean).length} / ${campaignLevels.length} chapters`;
+    ui("star-count").textContent = `${chapterScores.reduce((total, score) => total + score, 0)} / ${campaignLevels.length * 3}`;
+    ui("campaign-track").innerHTML = campaignSessions.slice(1).map((_, i) => {
+      const completed = chapterScores.slice(i * 10, i * 10 + 10).filter(Boolean).length;
+      return `<span style="--level-progress:${completed * 10}%"></span>`;
+    }).join("");
+
+    for (const button of ui("trial-sessions").querySelectorAll("[data-session-id]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.sessionId === selectedSession));
+      button.classList.toggle("live", button.dataset.sessionId === level().session);
+    }
+
+    const visible = trialLevels.flatMap((item, i) => item.session === selectedSession ? [{ item, i }] : []);
+    const selected = sessions.get(selectedSession);
+    const cleared = visible.filter(({ i }) => scores[i] > 0).length;
+    ui("session-name").textContent = selected.name;
+    ui("session-rule").textContent = selected.rule;
+    ui("session-progress").textContent = `${cleared} / ${visible.length} cleared`;
+    ui("trial-levels").innerHTML = visible.map(({ item, i }) => {
       const locked = !unlocked(i);
-      const award = locked ? svg("lock") : scores[i] ? starsMarkup(scores[i]) : "";
-      const subtitle = item.field;
+      const award = locked ? icon("lock") : scores[i] ? starsMarkup(scores[i]) : "";
+      const subtitle = item.clearRate === undefined ? item.field : `~${Math.round(item.clearRate)}% random aim`;
       const description = locked ? "locked" : scores[i] ? `${scores[i]} of 3 stars` : "available";
       return `<li><button class="level-button" type="button" data-level="${i}" aria-label="${item.name}, ${subtitle}, ${description}" ${i === index ? 'aria-current="step"' : ""} ${locked ? "disabled" : ""}>
-        <span class="level-number">${String(i + 1).padStart(2, "0")}</span>
+        <span class="level-number">${String(item.chapter).padStart(2, "0")}</span>
         <span class="level-title"><strong>${item.name}</strong><small>${subtitle}</small></span>
         <span class="level-award" aria-hidden="true">${award}</span>
       </button></li>`;
@@ -151,7 +193,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function syncTime() {
-    const time = Math.max(0, attempt.time);
+    const time = Math.max(0, level().time - timePassed());
     const text = time.toFixed(1) + " s";
     if (text !== lastTime) {
       ui("trial-time").textContent = text;
@@ -161,15 +203,28 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     ui("trial-clock").classList.toggle("urgent", time < 3);
   }
 
+  function syncAimControls(ready) {
+    const [x, y] = attempt.aim;
+    const [startX, startY] = level().start;
+    ui("aim-x").value = (x - startX).toFixed(3);
+    ui("aim-y").value = (y - startY).toFixed(3);
+    ui("aim-x-value").textContent = (x - startX).toFixed(3);
+    ui("aim-y-value").textContent = (y - startY).toFixed(3);
+    ui("aim-x").disabled = !ready;
+    ui("aim-y").disabled = !ready;
+    ui("aim-center").disabled = !ready;
+    ui("fine-aim-open").setAttribute("aria-disabled", String(!ready));
+    if (!ready) ui("fine-aim").open = false;
+  }
+
   function syncControls() {
     const running = attempt.phase === "running";
     const ready = attempt.phase === "ready";
-    ui("trial-gates").textContent = `${attempt.gate} / ${level().gates.length}`;
-    ui("gate-track").innerHTML = level().gates.map((_, i) => `<span class="${i < attempt.gate ? "charged" : ""}"></span>`).join("");
+    ui("trial-gates").textContent = `${attempt.shot.gate} / ${level().gates.length}`;
+    ui("gate-track").innerHTML = level().gates.map((_, i) => `<span class="${i < attempt.shot.gate ? "charged" : ""}"></span>`).join("");
     const lives = ui("trial-lives");
-    lives.setAttribute("aria-label", `${attempt.launches} of ${launchBudget} launches left`);
     ui("launch-count").textContent = `${attempt.launches} left`;
-    lives.innerHTML = Array.from({ length: launchBudget }, (_, i) => `<span class="${i < attempt.launches ? "charged" : ""}" aria-hidden="true"></span>`).join("");
+    lives.innerHTML = Array.from({ length: launches() }, (_, i) => `<span class="${i < attempt.launches ? "charged" : ""}"></span>`).join("");
     ui("trial-launch").hidden = attempt.awaitingReverse;
     ui("trial-launch").disabled = !ready;
     const pause = ui("trial-pause");
@@ -181,33 +236,47 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     ui("trial-flip").hidden = !attempt.awaitingReverse;
     ui("trial-status").textContent = attempt.message;
     ui("trial-status").dataset.phase = attempt.phase;
+    syncAimControls(ready);
     syncTime();
   }
 
   function reset(next = index) {
-    if (!unlocked(next) || !trialLevels[next]) return;
+    if (!trialLevels[next] || !unlocked(next)) return;
     index = next;
-    field = level().equation.map(fieldMath.compile);
-    sign = 1;
+    selectedSession = level().session;
+    field = flight.compile(level());
     attempt = {
-      phase: "ready",
-      paused: false,
-      awaitingReverse: false,
-      launches: launchBudget,
-      gate: 0,
-      time: level().time,
-      point: null,
-      aim: level().start,
-      trail: [],
+      phase: "ready", paused: false, awaitingReverse: false, launches: launches(),
+      shot: flight.start(level().start), aim: level().start, trail: [], accumulator: 0,
       message: "Set your aim inside the launch ring, then launch.",
     };
     previewOrigin = null;
+    ui("workspace").dataset.session = session().id;
     ui("trial-result").hidden = true;
     ui("trial-brief").textContent = level().brief;
-    ui("trial-course").innerHTML = `Course ${String(index + 1).padStart(2, "0")} <span></span> ${level().field}`;
+    ui("trial-course").innerHTML = `${session().code} <span></span> ${level().chapter ? `${level().session === "training" ? "Course" : "Chapter"} ${String(level().chapter).padStart(2, "0")}` : ""}`;
+    ui("difficulty").hidden = level().clearRate === undefined;
+    ui("trial-clear-rate").textContent = level().clearRate === undefined ? "" : `~${Math.round(level().clearRate)}%`;
     syncCampaign();
+    showActiveInList();
     syncControls();
     onField(true);
+  }
+
+  function buildPreview(point) {
+    if (point === previewOrigin) return preview;
+    previewOrigin = point;
+    const shot = flight.start(point);
+    const path = [point];
+    const limit = Math.min(level().guideTime ?? 7, level().time);
+    let event;
+    for (let i = 0; i < Math.floor(limit / flight.step); i++) {
+      event = flight.advance(level(), field, shot);
+      path.push(shot.point);
+      if (event && event !== "gate") break;
+    }
+    preview = { path, gate: shot.gate, event, limit };
+    return preview;
   }
 
   function aim(point) {
@@ -218,37 +287,60 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       return;
     }
     attempt.aim = point;
-    buildPreview(point);
+    const plan = buildPreview(point);
     attempt.message = !ui("trial-guide").checked ? "Aim set. Ready to launch."
-      : level().reverseAt && previewGates === level().reverseAt ? "Aim guide reaches the reversal point."
-      : `Aim guide reaches ${previewGates} of ${level().gates.length} checkpoints.`;
+      : plan.event === "reverse" ? "Aim guide reaches the relay gate."
+      : level().session === "horizon" && (!plan.event || plan.event === "gate") ? `Opening ${plan.limit.toFixed(1)} s scanned. The rest of the route is unscanned.`
+      : `Aim guide reaches ${plan.gate} of ${level().gates.length} checkpoints.`;
     syncControls();
     onDraw();
   }
 
+  function setFineAim(axis, value) {
+    if (attempt.phase !== "ready") return;
+    const start = level().start;
+    const offsets = attempt.aim.map((coordinate, i) => coordinate - start[i]);
+    const extent = Math.sqrt(Math.max(0, launchRadius ** 2 - offsets[1 - axis] ** 2 - 1e-8));
+    offsets[axis] = Math.max(-extent, Math.min(extent, value));
+    aim(offsets.map((offset, i) => offset + start[i]));
+  }
+
+  function nudge(offset, precision) {
+    for (const [axis, direction] of offset.entries()) {
+      if (direction) setFineAim(axis, attempt.aim[axis] - level().start[axis] + direction * (precision ? 0.006 : 0.09));
+    }
+  }
+
   function launch() {
     if (attempt.phase !== "ready") return;
-    sign = 1;
     attempt.launches--;
     attempt.phase = "running";
-    attempt.gate = 0;
-    attempt.time = level().time;
-    attempt.point = attempt.aim;
+    attempt.shot = flight.start(attempt.aim);
     attempt.trail = [attempt.aim];
+    attempt.accumulator = 0;
     attempt.message = "Checkpoint 1 is active.";
     syncControls();
     onDraw();
   }
 
+  function nextLevel() {
+    if (index === trainingCount - 1) return campaignStart();
+    return index === trialLevels.length - 1 ? trainingCount : index + 1;
+  }
+
   function showResult(won, score, detail) {
     const stars = ui("result-stars");
-    stars.innerHTML = won ? starsMarkup(score) : svg("reset");
+    const last = index === trialLevels.length - 1;
+    const school = index === trainingCount - 1;
+    const following = sessions.get(trialLevels[nextLevel()].session);
+    const newSession = following.id !== session().id && !school && !last;
+    stars.innerHTML = won ? starsMarkup(score) : icon("reset");
     stars.setAttribute("aria-label", won ? `${score} of 3 stars` : "");
-    ui("result-heading").textContent = won ? (index === trialLevels.length - 1 ? "Campaign cleared!" : "Level cleared!") : "Out of launches";
+    ui("result-heading").textContent = !won ? "Out of launches" : last ? "Campaign cleared!" : school ? "Flight School cleared" : newSession ? "Session cleared!" : "Course cleared!";
     ui("result-detail").textContent = detail;
-    ui("result-action").textContent = won ? (index === trialLevels.length - 1 ? "Play again" : "Next level") : "Try again";
+    ui("result-action").textContent = !won ? "Try again" : last ? "Replay campaign" : school ? "Enter campaign" : newSession ? `Enter ${following.name}` : "Next course";
     ui("trial-result").hidden = false;
-    ui("result-action").focus();
+    ui("result-action").focus({ preventScroll: true });
   }
 
   function endRun(won, reason = "") {
@@ -256,58 +348,59 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     attempt.awaitingReverse = false;
     if (won) {
       attempt.phase = "won";
-      const score = attempt.launches + 1;
+      const score = Math.max(1, 3 - (launches() - attempt.launches - 1));
       scores[index] = Math.max(scores[index], score);
       try {
-        localStorage.setItem(progressKey, JSON.stringify(scores));
+        localStorage.setItem(progressKey, JSON.stringify({ training: scores.slice(0, trainingCount), campaign: scores.slice(trainingCount) }));
       } catch {
         // Keep this session's unlocks if the browser blocks storage.
       }
       syncCampaign();
       attempt.message = "All checkpoints cleared.";
-      showResult(true, score, `All ${attempt.gate} checkpoints in ${(level().time - attempt.time).toFixed(1)} seconds.`);
+      showResult(true, score, `All ${attempt.shot.gate} checkpoints in ${timePassed().toFixed(1)} seconds.`);
     } else {
       attempt.phase = attempt.launches ? "ready" : "lost";
       attempt.message = attempt.launches ? `${reason} Adjust your aim and relaunch.` : reason;
       if (attempt.launches) {
-        attempt.gate = 0;
-        attempt.time = level().time;
-        attempt.point = null;
+        const reversed = attempt.shot.sign < 0;
+        attempt.shot = flight.start(attempt.aim);
         attempt.trail = [];
+        if (reversed) onField();
       } else {
         showResult(false, 0, reason);
       }
     }
-    if (sign < 0) {
-      sign = 1;
-      onField();
-    }
     syncControls();
   }
 
+  const lossMessages = {
+    hazard: "Particle hit a red hazard.",
+    shutter: "Particle hit a closed shutter.",
+    boundary: "Particle left the field.",
+    time: "Time ran out.",
+  };
+
   function update(elapsed) {
     if (attempt.phase !== "running" || attempt.paused) return;
-    const { gates, speed } = level();
-    attempt.time -= elapsed;
-    const next = fieldMath.step(...attempt.point, elapsed * speed, vector);
-    attempt.trail.push(next);
-    if (attempt.trail.length > 78) attempt.trail.shift();
-    attempt.point = next;
-    if (hitsHazard(next)) return endRun(false, "Particle hit a red zone.");
-    if (outOfBounds(next)) return endRun(false, "Particle left the field.");
-    if (attempt.time <= 0) return endRun(false, "Time ran out.");
-    if (distance(next, gates[attempt.gate]) <= markerRadius) {
-      attempt.gate++;
-      if (attempt.gate === gates.length) return endRun(true);
-      if (attempt.gate === level().reverseAt) {
+    attempt.accumulator += elapsed;
+    while (attempt.accumulator + 1e-8 >= flight.step && attempt.phase === "running" && !attempt.paused) {
+      attempt.accumulator -= flight.step;
+      const event = flight.advance(level(), field, attempt.shot);
+      attempt.trail.push(attempt.shot.point);
+      if (attempt.trail.length > 78) attempt.trail.shift();
+      if (event === "clear") return endRun(true);
+      if (lossMessages[event]) return endRun(false, lossMessages[event]);
+      if (event === "reverse") {
         attempt.awaitingReverse = true;
         attempt.paused = true;
-        attempt.message = "Checkpoint 2 reached. Reverse to fly back to checkpoint 3.";
-      } else {
-        attempt.message = `Checkpoint ${attempt.gate + 1} is active.`;
+        attempt.accumulator = 0;
+        attempt.message = `Checkpoint ${attempt.shot.gate} reached. Reverse to fly back.`;
+        syncControls();
+        ui("trial-flip").focus({ preventScroll: true });
+      } else if (event === "gate") {
+        attempt.message = `Checkpoint ${attempt.shot.gate + 1} is active.`;
+        syncControls();
       }
-      syncControls();
-      if (attempt.awaitingReverse) ui("trial-flip").focus({ preventScroll: true });
     }
     syncTime();
   }
@@ -321,46 +414,12 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
 
   function flip() {
     if (!attempt.awaitingReverse) return;
-    sign = -1;
+    attempt.shot.sign = -1;
     attempt.awaitingReverse = false;
     attempt.paused = false;
-    attempt.message = "Current reversed. Head back to checkpoint 3.";
+    attempt.message = `Current reversed. Head back to checkpoint ${attempt.shot.gate + 1}.`;
     syncControls();
     onField();
-  }
-
-  function buildPreview(point) {
-    if (point === previewOrigin) return;
-    const { gates, speed, reverseAt } = level();
-    const dt = 0.035;
-    previewOrigin = point;
-    preview = [point];
-    previewBlocked = false;
-    previewGates = 0;
-    for (let t = 0; t < (level().guideTime ?? 7); t += dt) {
-      point = fieldMath.step(...point, speed * dt, vector);
-      if (outOfBounds(point) || hitsHazard(point)) {
-        previewBlocked = true;
-        break;
-      }
-      preview.push(point);
-      if (distance(point, gates[previewGates]) <= markerRadius) previewGates++;
-      if (previewGates === gates.length || previewGates === reverseAt) break;
-    }
-  }
-
-  function drawPreview(context, pixel) {
-    if (!ui("trial-guide").checked) return;
-    buildPreview(attempt.aim);
-    context.setLineDash([3, 5]);
-    context.strokeStyle = "#c5e0babd";
-    context.lineWidth = 1.65;
-    strokePath(context, preview, pixel);
-    context.setLineDash([]);
-    if (previewBlocked) {
-      const [x, y] = pixel(...preview[preview.length - 1]);
-      ring(context, x, y, 3, "#ff8ba4", "#ff8ba4");
-    }
   }
 
   function strokePath(context, points, pixel) {
@@ -381,19 +440,64 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     context.stroke();
   }
 
+  function drawPreview(context, pixel) {
+    if (!ui("trial-guide").checked) return;
+    const plan = buildPreview(attempt.aim);
+    context.setLineDash([3, 5]);
+    context.strokeStyle = session().palette[4] + "bd";
+    context.lineWidth = 1.6;
+    strokePath(context, plan.path, pixel);
+    context.setLineDash([]);
+    if (lossMessages[plan.event]) {
+      const [x, y] = pixel(...plan.path.at(-1));
+      ring(context, x, y, 3, "#ff8ba4", "#ff8ba4");
+    }
+  }
+
+  function drawShutters(context, pixel, unit, time) {
+    for (const shutter of level().shutters ?? []) {
+      const center = flight.shutterCenter(shutter, time);
+      const [x, top] = pixel(shutter.x, boundary);
+      const [, bottom] = pixel(shutter.x, -boundary);
+      const [, gapTop] = pixel(shutter.x, center + shutter.gap);
+      const gapBottom = gapTop + 2 * shutter.gap * unit;
+      context.fillStyle = "#ff498b24";
+      context.fillRect(x - 5, top, 10, gapTop - top);
+      context.fillRect(x - 5, gapBottom, 10, bottom - gapBottom);
+      context.beginPath();
+      context.moveTo(x, top);
+      context.lineTo(x, gapTop);
+      context.moveTo(x, gapBottom);
+      context.lineTo(x, bottom);
+      context.strokeStyle = "#ff7fa784";
+      context.lineWidth = 2;
+      context.stroke();
+      context.strokeStyle = "#ffd1e1";
+      context.beginPath();
+      context.moveTo(x - 5, gapTop);
+      context.lineTo(x + 5, gapTop);
+      context.moveTo(x - 5, gapBottom);
+      context.lineTo(x + 5, gapBottom);
+      context.stroke();
+    }
+  }
+
   function draw(context, pixel, unit, aimPoint) {
-    const [left, top] = pixel(-trialBoundary, trialBoundary);
-    const size = trialBoundary * 2 * unit;
+    const current = level();
+    const [left, top] = pixel(-boundary, boundary);
+    const size = boundary * 2 * unit;
+    const accent = session().palette[4];
+    const gridColor = session().palette[3];
     context.save();
-    context.fillStyle = "#0b1115a6";
+    context.fillStyle = session().palette[2] + "b9";
     context.beginPath();
     context.rect(0, 0, left * 2 + size, top * 2 + size);
     context.rect(left, top, size, size);
     context.fill("evenodd");
-    context.strokeStyle = "#7aac9c49";
+    context.strokeStyle = gridColor + "59";
     context.lineWidth = 1;
     context.strokeRect(left, top, size, size);
-    context.strokeStyle = "#80b9a98c";
+    context.strokeStyle = accent + "98";
     context.lineWidth = 1.5;
     for (const [x, y, dx, dy] of [[left, top, 1, 1], [left + size, top, -1, 1], [left, top + size, 1, -1], [left + size, top + size, -1, -1]]) {
       context.beginPath();
@@ -403,71 +507,108 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       context.stroke();
     }
 
-    for (const [x, y, radius] of level().hazards) {
-      const [px, py] = pixel(x, y);
-      ring(context, px, py, radius * unit, "#7f3e3a73", "#ff8d81");
-      const size = Math.max(3, radius * unit * 0.27);
+    const time = timePassed();
+    drawShutters(context, pixel, unit, time);
+    for (const [i, hazard] of current.hazards.entries()) {
+      const [px, py] = pixel(...flight.position(hazard, current.sweepers?.[i], time).slice(0, 2));
+      const radius = hazard[2] * unit;
+      if (current.sweepers) {
+        const [ax, ay] = pixel(...hazard.slice(0, 2));
+        ring(context, ax, ay, 2, "#fcb19084", "#fcb19084");
+        context.beginPath();
+        context.moveTo(ax, ay);
+        context.lineTo(px, py);
+        context.strokeStyle = "#e3816680";
+        context.stroke();
+      }
+      ring(context, px, py, radius, "#7f3e3a73", "#ff9381");
+      const cross = Math.max(3, radius * 0.27);
       context.beginPath();
-      context.moveTo(px - size, py - size);
-      context.lineTo(px + size, py + size);
-      context.moveTo(px + size, py - size);
-      context.lineTo(px - size, py + size);
+      context.moveTo(px - cross, py - cross);
+      context.lineTo(px + cross, py + cross);
+      context.moveTo(px + cross, py - cross);
+      context.lineTo(px - cross, py + cross);
       context.stroke();
     }
 
     const ready = attempt.phase === "ready";
     if (ready) drawPreview(context, pixel);
-    level().gates.forEach((point, i) => {
-      const [px, py] = pixel(...point);
-      const radius = markerRadius * unit;
-      const done = i < attempt.gate;
-      const active = i === attempt.gate;
-      const stroke = done ? "#79e9c9" : active ? "#e5f99b" : "#9cbbb8";
-      if (active) {
-        ring(context, px, py, radius + 6, "#e0f78516", "#daff7d69", 1);
+    current.gates.forEach((point, i) => {
+      const motion = current.gateMotion?.[i];
+      const [px, py] = pixel(...flight.position(point, motion, time));
+      const physicsRadius = i === current.gates.length - 1 ? current.finalRadius ?? flight.gateRadius : current.gateRadius ?? flight.gateRadius;
+      const actualRadius = physicsRadius * unit;
+      const radius = Math.max(7, actualRadius);
+      const done = i < attempt.shot.gate;
+      const active = i === attempt.shot.gate;
+      const deferred = current.reverseAt && i >= current.reverseAt && attempt.shot.sign > 0;
+      const stroke = done ? "#79e9c9" : active ? accent : gridColor;
+      if (motion) {
+        const [ax, ay] = pixel(...point);
+        context.beginPath();
+        context.moveTo(ax, ay);
+        context.lineTo(px, py);
+        context.strokeStyle = gridColor + "80";
+        context.lineWidth = 1;
+        context.stroke();
+        ring(context, ax, ay, 2, gridColor, gridColor);
       }
-      ring(context, px, py, radius, done ? "#153d3bf0" : active ? "#3a4325ed" : "#16282de9", stroke, active ? 2 : 1.3);
+      if (active) ring(context, px, py, radius + 5, accent + "15", accent + "66", 1);
+      if (deferred) context.setLineDash([3, 3]);
+      ring(context, px, py, radius, session().palette[1] + "ed", stroke, active ? 2 : 1.25);
+      context.setLineDash([]);
+      if (actualRadius < 7 && !done) {
+        ring(context, px, py, Math.max(1.05, actualRadius), accent, accent, 0.5);
+      }
       context.textAlign = "center";
       context.textBaseline = "middle";
-      context.font = `700 ${Math.max(11, Math.min(18, radius))}px system-ui, sans-serif`;
+      context.font = `700 ${Math.max(10, Math.min(18, radius * 0.85))}px system-ui, sans-serif`;
       context.fillStyle = stroke;
-      context.fillText(done ? "✓" : String(i + 1), px, py);
+      context.fillText(done ? "✓" : String(i + 1), px, actualRadius < 7 && !done ? py - radius - 7 : py);
     });
 
     if (ready) {
-      const [px, py] = pixel(...level().start);
+      const [px, py] = pixel(...current.start);
       const radius = launchRadius * unit;
-      ring(context, px, py, radius + 4, "#61f5d411", "#77f6d54d");
-      ring(context, px, py, radius, "#123232b5", "#80e9c8", 1.8);
+      ring(context, px, py, radius + 4, accent + "0c", accent + "38");
+      ring(context, px, py, radius, session().palette[0] + "ab", accent, 1.75);
       const [ax, ay] = pixel(...attempt.aim);
-      ring(context, ax, ay, 7, "#7bf9cd22", "#9affd877");
-      ring(context, ax, ay, 3.2, "#c8ffe7", "#82f8cf");
+      ring(context, ax, ay, 7, accent + "22", accent + "77");
+      ring(context, ax, ay, 3.2, "#f0fff8", accent);
       context.font = '650 10px ui-monospace, monospace';
       context.textAlign = "center";
       context.textBaseline = "top";
-      context.fillStyle = "#b6f0dc";
+      context.fillStyle = accent;
       context.fillText("LAUNCH ZONE", px, py + radius + 8);
       if (inPad(aimPoint)) {
         const [hx, hy] = pixel(...aimPoint);
-        ring(context, hx, hy, 5, "#78f7d22a", "#7af7d1aa");
+        ring(context, hx, hy, 5, accent + "2a", accent + "aa");
       }
     }
 
-    if (attempt.point) {
-      const [px, py] = pixel(...attempt.point);
+    if (attempt.trail.length) {
+      const [px, py] = pixel(...attempt.shot.point);
       const [tx, ty] = pixel(...attempt.trail[0]);
       const tail = context.createLinearGradient(tx, ty, px, py);
-      tail.addColorStop(0, "#72ffd506");
-      tail.addColorStop(1, "#a2ffe4");
+      tail.addColorStop(0, accent + "08");
+      tail.addColorStop(1, accent);
       context.strokeStyle = tail;
       context.lineWidth = 3;
       strokePath(context, attempt.trail, pixel);
-      ring(context, px, py, 12, "#81ffdc32", "#9bffe22f");
-      ring(context, px, py, 4.5, "#effff8", "#aeffe6");
+      ring(context, px, py, 12, accent + "32", accent + "2f");
+      ring(context, px, py, 4.5, "#effff8", accent);
     }
     context.restore();
   }
 
+  ui("trial-sessions").innerHTML = campaignSessions.map((item) => `<button class="session-button" type="button" data-session-id="${item.id}" aria-pressed="false">
+    ${icon(item.icon)}<span><small>${item.code}</small><strong>${item.name}</strong></span></button>`).join("");
+  ui("trial-sessions").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-session-id]");
+    if (!button) return;
+    selectedSession = button.dataset.sessionId;
+    syncCampaign();
+  });
   ui("trial-reset").addEventListener("click", () => reset());
   ui("trial-pause").addEventListener("click", togglePause);
   ui("trial-flip").addEventListener("click", flip);
@@ -476,22 +617,28 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     else onDraw();
   });
   ui("trial-launch").addEventListener("click", launch);
+  ui("fine-aim-open").addEventListener("click", (event) => {
+    if (attempt.phase !== "ready") event.preventDefault();
+  });
+  ui("aim-x").addEventListener("input", (event) => setFineAim(0, Number(event.target.value)));
+  ui("aim-y").addEventListener("input", (event) => setFineAim(1, Number(event.target.value)));
+  ui("aim-center").addEventListener("click", () => aim(level().start));
   ui("trial-levels").addEventListener("click", (event) => {
     const button = event.target.closest("[data-level]");
-    if (button && !button.disabled) {
-      reset(Number(button.dataset.level));
-      onEnterPlot();
-    }
+    if (!button || button.disabled) return;
+    reset(Number(button.dataset.level));
+    onEnterPlot();
   });
   ui("result-action").addEventListener("click", () => {
-    reset(attempt.phase === "won" ? (index + 1) % trialLevels.length : index);
+    reset(attempt.phase === "won" ? nextLevel() : index);
     onEnterPlot();
   });
 
   return {
-    reset, vector, update, draw, aim, launch, togglePause, flip,
+    reset, vector, update, draw, aim, nudge, launch, togglePause, flip,
     get level() { return level(); },
-    get sign() { return sign; },
+    get session() { return session(); },
+    get sign() { return attempt.shot.sign; },
     get paused() { return attempt.paused; },
     get running() { return attempt.phase === "running"; },
     get aimPoint() { return attempt.aim; },
