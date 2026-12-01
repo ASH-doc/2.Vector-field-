@@ -459,7 +459,7 @@ function animate(time) {
 }
 
 function syncAnimation() {
-  const shouldAnimate = inTrials() ? trials.running && !trials.paused : state.playing;
+  const shouldAnimate = inTrials() ? trials.running && !trials.paused && !trials.inspecting : state.playing;
   if (shouldAnimate && !frame) frame = requestAnimationFrame(animate);
   if (!shouldAnimate) {
     cancelAnimationFrame(frame);
@@ -635,6 +635,7 @@ function syncTrialField(resetAim = false) {
 }
 
 function setMode(next) {
+  if (trials.inspecting) return;
   mode = next;
   const game = inTrials();
   $("workspace").dataset.mode = mode;
@@ -741,7 +742,7 @@ fieldCanvas.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (!inTrials() || event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.target.matches("input")) return;
+  if (!inTrials() || trials.inspecting || event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.target.matches("input")) return;
   if (event.key.toLowerCase() === "f") trials.flip();
   if (event.key.toLowerCase() === "r") trials.reset();
   if (event.key === " " && event.target === fieldCanvas && trials.running) {

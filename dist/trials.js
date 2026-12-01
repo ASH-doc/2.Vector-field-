@@ -107,10 +107,17 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   const progressKey = "field-lab-campaign-v2";
   const { launchRadius, boundary } = flight;
   const trainingCount = trainingLevels.length;
-  const cleanScores = (values, size) => Array.from({ length: size }, (_, i) => {
-    const score = values?.[i];
-    return Number.isInteger(score) && score >= 0 && score <= 3 ? score : 0;
-  });
+  const sessionStarts = new Map(campaignSessions.map(({ id }) => [id, trialLevels.findIndex((level) => level.session === id)]));
+  const lockedDialog = ui("locked-preview");
+  function cleanScores(values, size) {
+    const track = Array.from({ length: size }, (_, i) => {
+      const score = values?.[i];
+      return Number.isInteger(score) && score >= 0 && score <= 3 ? score : 0;
+    });
+    const gap = track.indexOf(0);
+    if (gap !== -1) track.fill(0, gap);
+    return track;
+  }
   let scores;
   try {
     const saved = JSON.parse(localStorage.getItem(progressKey));
@@ -131,12 +138,16 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   let attempt;
   let previewOrigin;
   let preview;
+  let lockedIndex = null;
   let lastTime = "";
 
   const level = () => trialLevels[index];
   const session = () => sessions.get(level().session);
   const launches = () => level().shots ?? (["gravity", "horizon"].includes(level().session) ? 4 : 3);
-  const unlocked = (i) => i === 0 || i === trainingCount || scores[i - 1] > 0;
+  const inspecting = () => lockedDialog.open;
+  const unlocked = (i) => Number.isInteger(i) && Boolean(trialLevels[i])
+    && scores.slice(i < trainingCount ? 0 : trainingCount, i).every((score) => score > 0);
+  const chapterLabel = (course) => `${course.session === "training" ? "Course" : "Chapter"} ${String(course.chapter).padStart(2, "0")}`;
   const inPad = (point) => point && Math.hypot(point[0] - level().start[0], point[1] - level().start[1]) <= launchRadius;
   const timePassed = () => attempt.shot.tick * flight.step;
   const vector = (x, y) => {
@@ -169,8 +180,13 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     }).join("");
 
     for (const button of ui("trial-sessions").querySelectorAll("[data-session-id]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.sessionId === selectedSession));
-      button.classList.toggle("live", button.dataset.sessionId === level().session);
+      const id = button.dataset.sessionId;
+      const locked = !unlocked(sessionStarts.get(id));
+      button.setAttribute("aria-pressed", String(id === selectedSession));
+      button.classList.toggle("live", id === level().session);
+      button.classList.toggle("is-locked", locked);
+      button.querySelector(".session-padlock").hidden = !locked;
+      button.setAttribute("aria-label", `${sessions.get(id).name}${locked ? ", locked session" : ""}`);
     }
 
     const visible = trialLevels.flatMap((item, i) => item.session === selectedSession ? [{ item, i }] : []);
@@ -179,14 +195,17 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     ui("session-name").textContent = selected.name;
     ui("session-rule").textContent = selected.rule;
     ui("session-progress").textContent = `${cleared} / ${visible.length} cleared`;
+    const first = sessionStarts.get(selectedSession);
+    ui("session-lock").hidden = unlocked(first);
+    if (!unlocked(first)) ui("session-unlock").textContent = `Clear ${chapterLabel(trialLevels[first - 1])} to open this session.`;
     ui("trial-levels").innerHTML = visible.map(({ item, i }) => {
       const locked = !unlocked(i);
       const award = locked ? icon("lock") : scores[i] ? starsMarkup(scores[i]) : "";
       const subtitle = item.clearRate === undefined ? item.field : `~${Math.round(item.clearRate)}% random aim`;
-      const description = locked ? "locked" : scores[i] ? `${scores[i]} of 3 stars` : "available";
-      return `<li><button class="level-button" type="button" data-level="${i}" aria-label="${item.name}, ${subtitle}, ${description}" ${i === index ? 'aria-current="step"' : ""} ${locked ? "disabled" : ""}>
+      const description = locked ? "locked, view read-only preview" : scores[i] ? `${scores[i]} of 3 stars` : "available";
+      return `<li><button class="level-button${locked ? " is-locked" : ""}" type="button" data-level="${i}" aria-label="${chapterLabel(item)}, ${item.name}, ${subtitle}, ${description}" ${i === index ? 'aria-current="step"' : ""} ${locked ? 'data-locked="true" aria-haspopup="dialog"' : ""}>
         <span class="level-number">${String(item.chapter).padStart(2, "0")}</span>
-        <span class="level-title"><strong>${item.name}</strong><small>${subtitle}</small></span>
+        <span class="level-title"><strong>${item.name}</strong><small>${locked ? "Locked · " : ""}${subtitle}</small></span>
         <span class="level-award" aria-hidden="true">${award}</span>
       </button></li>`;
     }).join("");
@@ -241,7 +260,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function reset(next = index) {
-    if (!trialLevels[next] || !unlocked(next)) return;
+    if (inspecting() || !unlocked(next)) return;
     index = next;
     selectedSession = level().session;
     field = flight.compile(level());
@@ -254,7 +273,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     ui("workspace").dataset.session = session().id;
     ui("trial-result").hidden = true;
     ui("trial-brief").textContent = level().brief;
-    ui("trial-course").innerHTML = `${session().code} <span></span> ${level().chapter ? `${level().session === "training" ? "Course" : "Chapter"} ${String(level().chapter).padStart(2, "0")}` : ""}`;
+    ui("trial-course").innerHTML = `${session().code} <span></span> ${chapterLabel(level())}`;
     ui("difficulty").hidden = level().clearRate === undefined;
     ui("trial-clear-rate").textContent = level().clearRate === undefined ? "" : `~${Math.round(level().clearRate)}%`;
     syncCampaign();
@@ -280,7 +299,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function aim(point) {
-    if (attempt.phase !== "ready") return;
+    if (inspecting() || attempt.phase !== "ready") return;
     if (!inPad(point)) {
       attempt.message = "Choose a point inside the launch ring.";
       syncControls();
@@ -297,7 +316,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function setFineAim(axis, value) {
-    if (attempt.phase !== "ready") return;
+    if (inspecting() || attempt.phase !== "ready") return;
     const start = level().start;
     const offsets = attempt.aim.map((coordinate, i) => coordinate - start[i]);
     const extent = Math.sqrt(Math.max(0, launchRadius ** 2 - offsets[1 - axis] ** 2 - 1e-8));
@@ -312,7 +331,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function launch() {
-    if (attempt.phase !== "ready") return;
+    if (inspecting() || attempt.phase !== "ready") return;
     attempt.launches--;
     attempt.phase = "running";
     attempt.shot = flight.start(attempt.aim);
@@ -381,7 +400,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   };
 
   function update(elapsed) {
-    if (attempt.phase !== "running" || attempt.paused) return;
+    if (inspecting() || attempt.phase !== "running" || attempt.paused) return;
     attempt.accumulator += elapsed;
     while (attempt.accumulator + 1e-8 >= flight.step && attempt.phase === "running" && !attempt.paused) {
       attempt.accumulator -= flight.step;
@@ -406,14 +425,14 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function togglePause() {
-    if (attempt.phase !== "running" || attempt.awaitingReverse) return;
+    if (inspecting() || attempt.phase !== "running" || attempt.awaitingReverse) return;
     attempt.paused = !attempt.paused;
     syncControls();
     onDraw();
   }
 
   function flip() {
-    if (!attempt.awaitingReverse) return;
+    if (inspecting() || !attempt.awaitingReverse) return;
     attempt.shot.sign = -1;
     attempt.awaitingReverse = false;
     attempt.paused = false;
@@ -454,8 +473,8 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     }
   }
 
-  function drawShutters(context, pixel, unit, time) {
-    for (const shutter of level().shutters ?? []) {
+  function drawShutters(context, pixel, unit, time, shutters) {
+    for (const shutter of shutters ?? []) {
       const center = flight.shutterCenter(shutter, time);
       const [x, top] = pixel(shutter.x, boundary);
       const [, bottom] = pixel(shutter.x, -boundary);
@@ -483,13 +502,15 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   }
 
   function draw(context, pixel, unit, aimPoint) {
-    const current = level();
+    paintCourse(context, pixel, unit, level(), session(), attempt, aimPoint);
+  }
+
+  function paintCourse(context, pixel, unit, current, theme, run, aimPoint) {
     const [left, top] = pixel(-boundary, boundary);
     const size = boundary * 2 * unit;
-    const accent = session().palette[4];
-    const gridColor = session().palette[3];
+    const [bright, middle, dark, gridColor, accent] = theme.palette;
     context.save();
-    context.fillStyle = session().palette[2] + "b9";
+    context.fillStyle = dark + "b9";
     context.beginPath();
     context.rect(0, 0, left * 2 + size, top * 2 + size);
     context.rect(left, top, size, size);
@@ -507,8 +528,8 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       context.stroke();
     }
 
-    const time = timePassed();
-    drawShutters(context, pixel, unit, time);
+    const time = (run?.shot.tick ?? 0) * flight.step;
+    drawShutters(context, pixel, unit, time, current.shutters);
     for (const [i, hazard] of current.hazards.entries()) {
       const [px, py] = pixel(...flight.position(hazard, current.sweepers?.[i], time).slice(0, 2));
       const radius = hazard[2] * unit;
@@ -531,7 +552,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       context.stroke();
     }
 
-    const ready = attempt.phase === "ready";
+    const ready = run?.phase === "ready";
     if (ready) drawPreview(context, pixel);
     current.gates.forEach((point, i) => {
       const motion = current.gateMotion?.[i];
@@ -539,9 +560,9 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       const physicsRadius = i === current.gates.length - 1 ? current.finalRadius ?? flight.gateRadius : current.gateRadius ?? flight.gateRadius;
       const actualRadius = physicsRadius * unit;
       const radius = Math.max(7, actualRadius);
-      const done = i < attempt.shot.gate;
-      const active = i === attempt.shot.gate;
-      const deferred = current.reverseAt && i >= current.reverseAt && attempt.shot.sign > 0;
+      const done = i < (run?.shot.gate ?? 0);
+      const active = i === run?.shot.gate;
+      const deferred = current.reverseAt && i >= current.reverseAt && (run?.shot.sign ?? 1) > 0;
       const stroke = done ? "#79e9c9" : active ? accent : gridColor;
       if (motion) {
         const [ax, ay] = pixel(...point);
@@ -555,7 +576,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       }
       if (active) ring(context, px, py, radius + 5, accent + "15", accent + "66", 1);
       if (deferred) context.setLineDash([3, 3]);
-      ring(context, px, py, radius, session().palette[1] + "ed", stroke, active ? 2 : 1.25);
+      ring(context, px, py, radius, middle + "ed", stroke, active ? 2 : 1.25);
       context.setLineDash([]);
       if (actualRadius < 7 && !done) {
         ring(context, px, py, Math.max(1.05, actualRadius), accent, accent, 0.5);
@@ -567,45 +588,118 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
       context.fillText(done ? "✓" : String(i + 1), px, actualRadius < 7 && !done ? py - radius - 7 : py);
     });
 
-    if (ready) {
+    if (ready || !run) {
       const [px, py] = pixel(...current.start);
       const radius = launchRadius * unit;
       ring(context, px, py, radius + 4, accent + "0c", accent + "38");
-      ring(context, px, py, radius, session().palette[0] + "ab", accent, 1.75);
-      const [ax, ay] = pixel(...attempt.aim);
-      ring(context, ax, ay, 7, accent + "22", accent + "77");
-      ring(context, ax, ay, 3.2, "#f0fff8", accent);
+      ring(context, px, py, radius, bright + "ab", accent, 1.75);
+      if (ready) {
+        const [ax, ay] = pixel(...run.aim);
+        ring(context, ax, ay, 7, accent + "22", accent + "77");
+        ring(context, ax, ay, 3.2, "#f0fff8", accent);
+      }
       context.font = '650 10px ui-monospace, monospace';
       context.textAlign = "center";
       context.textBaseline = "top";
       context.fillStyle = accent;
       context.fillText("LAUNCH ZONE", px, py + radius + 8);
-      if (inPad(aimPoint)) {
+      if (ready && inPad(aimPoint)) {
         const [hx, hy] = pixel(...aimPoint);
         ring(context, hx, hy, 5, accent + "2a", accent + "aa");
       }
     }
 
-    if (attempt.trail.length) {
-      const [px, py] = pixel(...attempt.shot.point);
-      const [tx, ty] = pixel(...attempt.trail[0]);
+    if (run?.trail.length) {
+      const [px, py] = pixel(...run.shot.point);
+      const [tx, ty] = pixel(...run.trail[0]);
       const tail = context.createLinearGradient(tx, ty, px, py);
       tail.addColorStop(0, accent + "08");
       tail.addColorStop(1, accent);
       context.strokeStyle = tail;
       context.lineWidth = 3;
-      strokePath(context, attempt.trail, pixel);
+      strokePath(context, run.trail, pixel);
       ring(context, px, py, 12, accent + "32", accent + "2f");
       ring(context, px, py, 4.5, "#effff8", accent);
     }
     context.restore();
   }
 
+  function drawLockedField() {
+    if (!inspecting() || lockedIndex === null) return;
+    const course = trialLevels[lockedIndex];
+    const theme = sessions.get(course.session);
+    const canvas = ui("locked-field");
+    const { clientWidth: width, clientHeight: height } = canvas;
+    if (!width || !height) return;
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext("2d");
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const unit = Math.min(width, height) / 11.4;
+    const pixel = (x, y) => [width / 2 + x * unit, height / 2 - y * unit];
+    const [bright, , dark, grid, accent] = theme.palette;
+    const background = context.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, width * 0.62);
+    background.addColorStop(0, bright);
+    background.addColorStop(1, dark);
+    context.fillStyle = background;
+    context.fillRect(0, 0, width, height);
+
+    const vector = flight.compile(course);
+    context.lineWidth = 0.85;
+    for (let x = -boundary; x <= boundary; x++) {
+      for (let y = -boundary; y <= boundary; y++) {
+        const [px, py] = pixel(x, y);
+        context.strokeStyle = grid + "26";
+        context.strokeRect(px, py, unit, unit);
+        const [u, v] = vector(x, y);
+        const strength = Math.hypot(u, v);
+        if (strength < 1e-8) continue;
+        const length = Math.min(unit * 0.39, 3 + strength * 2.2);
+        const dx = u / strength;
+        const dy = -v / strength;
+        const tipX = px + dx * length;
+        const tipY = py + dy * length;
+        context.strokeStyle = accent + "75";
+        context.beginPath();
+        context.moveTo(px - dx * length / 2, py - dy * length / 2);
+        context.lineTo(tipX, tipY);
+        context.lineTo(tipX - dx * 3 - dy * 2, tipY - dy * 3 + dx * 2);
+        context.moveTo(tipX, tipY);
+        context.lineTo(tipX - dx * 3 + dy * 2, tipY - dy * 3 - dx * 2);
+        context.stroke();
+      }
+    }
+    paintCourse(context, pixel, unit, course, theme);
+  }
+
+  function inspectLocked(next) {
+    const course = trialLevels[next];
+    if (inspecting() || !course || unlocked(next)) return;
+    lockedIndex = next;
+    const theme = sessions.get(course.session);
+    const training = course.session === "training";
+    lockedDialog.style.setProperty("--locked-accent", theme.palette[4]);
+    ui("locked-course").textContent = `${theme.name} · ${chapterLabel(course)}`;
+    ui("locked-title").textContent = course.name;
+    ui("locked-state-label").textContent = training ? "Course locked" : "Chapter locked";
+    ui("locked-requirement").textContent = `Clear ${chapterLabel(trialLevels[next - 1])} to unlock this ${training ? "course" : "chapter"}.`;
+    ui("locked-description").textContent = course.brief;
+    ui("locked-checkpoints").textContent = course.gates.length;
+    ui("locked-time").textContent = `${course.time} s`;
+    ui("locked-rate-stat").hidden = course.clearRate === undefined;
+    ui("locked-rate").textContent = course.clearRate === undefined ? "" : `~${Math.round(course.clearRate)}%`;
+    ui("locked-field").setAttribute("aria-label", `Still preview of the ${course.name} arena with ${course.gates.length} checkpoints`);
+    lockedDialog.showModal();
+    onDraw();
+    drawLockedField();
+  }
+
   ui("trial-sessions").innerHTML = campaignSessions.map((item) => `<button class="session-button" type="button" data-session-id="${item.id}" aria-pressed="false">
-    ${icon(item.icon)}<span><small>${item.code}</small><strong>${item.name}</strong></span></button>`).join("");
+    ${icon(item.icon)}<span><small>${item.code}</small><strong>${item.name}</strong></span><i class="session-padlock" hidden>${icon("lock")}</i></button>`).join("");
   ui("trial-sessions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-session-id]");
-    if (!button) return;
+    if (!button || inspecting()) return;
     selectedSession = button.dataset.sessionId;
     syncCampaign();
   });
@@ -618,21 +712,32 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   });
   ui("trial-launch").addEventListener("click", launch);
   ui("fine-aim-open").addEventListener("click", (event) => {
-    if (attempt.phase !== "ready") event.preventDefault();
+    if (inspecting() || attempt.phase !== "ready") event.preventDefault();
   });
   ui("aim-x").addEventListener("input", (event) => setFineAim(0, Number(event.target.value)));
   ui("aim-y").addEventListener("input", (event) => setFineAim(1, Number(event.target.value)));
   ui("aim-center").addEventListener("click", () => aim(level().start));
   ui("trial-levels").addEventListener("click", (event) => {
     const button = event.target.closest("[data-level]");
-    if (!button || button.disabled) return;
-    reset(Number(button.dataset.level));
+    if (!button || inspecting()) return;
+    const next = Number(button.dataset.level);
+    if (!unlocked(next)) return inspectLocked(next);
+    reset(next);
     onEnterPlot();
   });
   ui("result-action").addEventListener("click", () => {
+    if (inspecting()) return;
     reset(attempt.phase === "won" ? nextLevel() : index);
     onEnterPlot();
   });
+  ui("locked-close").addEventListener("click", () => lockedDialog.close());
+  ui("locked-back").addEventListener("click", () => lockedDialog.close());
+  lockedDialog.addEventListener("close", () => {
+    if (inspecting()) return;
+    lockedIndex = null;
+    onDraw();
+  });
+  new ResizeObserver(drawLockedField).observe(ui("locked-field"));
 
   return {
     reset, vector, update, draw, aim, nudge, launch, togglePause, flip,
@@ -641,6 +746,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     get sign() { return attempt.shot.sign; },
     get paused() { return attempt.paused; },
     get running() { return attempt.phase === "running"; },
+    get inspecting() { return inspecting(); },
     get aimPoint() { return attempt.aim; },
   };
 }
