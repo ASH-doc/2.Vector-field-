@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Field Lab</string>
+    <string name="export_done">Settings exported</string>
+    <string name="export_error">Could not save your settings</string>
+    <style name="FieldLabTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101719</item>
+        <item name="android:statusBarColor">#101719</item>
+        <item name="android:navigationBarColor">#101719</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#CBE786</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

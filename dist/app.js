@@ -694,7 +694,12 @@ function exportSettings() {
     },
     seeds: seeds.map(({ origin: [x, y] }) => ({ x, y })),
   };
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+  const settings = JSON.stringify(data, null, 2) + "\n";
+  if (navigator.userAgent.includes(" FieldLabAndroid/")) {
+    window.location.href = `fieldlab://export?settings=${encodeURIComponent(settings)}`;
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([settings], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = "field-lab-settings.json";
