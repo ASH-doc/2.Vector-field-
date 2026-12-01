@@ -282,12 +282,22 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     onField(true);
   }
 
+  function guideStyle() {
+    const difficulty = level().session === "training" ? 0 : (level().chapter - 1) / (campaignLevels.length - 1);
+    return {
+      opacity: 0.74 - 0.66 * difficulty,
+      width: 1.65 - 0.74 * difficulty,
+      gap: 5 + 6 * difficulty,
+      duration: Math.min((level().guideTime ?? 7) * (1 - 0.5 * difficulty), level().time),
+    };
+  }
+
   function buildPreview(point) {
     if (point === previewOrigin) return preview;
     previewOrigin = point;
     const shot = flight.start(point);
     const path = [point];
-    const limit = Math.min(level().guideTime ?? 7, level().time);
+    const limit = guideStyle().duration;
     let event;
     for (let i = 0; i < Math.floor(limit / flight.step); i++) {
       event = flight.advance(level(), field, shot);
@@ -309,7 +319,7 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
     const plan = buildPreview(point);
     attempt.message = !ui("trial-guide").checked ? "Aim set. Ready to launch."
       : plan.event === "reverse" ? "Aim guide reaches the relay gate."
-      : level().session === "horizon" && (!plan.event || plan.event === "gate") ? `Opening ${plan.limit.toFixed(1)} s scanned. The rest of the route is unscanned.`
+      : level().session !== "training" && (!plan.event || plan.event === "gate") ? `Guide · first ${plan.limit.toFixed(1)} s`
       : `Aim guide reaches ${plan.gate} of ${level().gates.length} checkpoints.`;
     syncControls();
     onDraw();
@@ -462,15 +472,19 @@ function createTrials({ onField, onDraw, onEnterPlot }) {
   function drawPreview(context, pixel) {
     if (!ui("trial-guide").checked) return;
     const plan = buildPreview(attempt.aim);
-    context.setLineDash([3, 5]);
-    context.strokeStyle = session().palette[4] + "bd";
-    context.lineWidth = 1.6;
+    const style = guideStyle();
+    context.save();
+    context.globalAlpha = style.opacity;
+    context.setLineDash([3, style.gap]);
+    context.strokeStyle = session().palette[4];
+    context.lineWidth = style.width;
     strokePath(context, plan.path, pixel);
     context.setLineDash([]);
     if (lossMessages[plan.event]) {
       const [x, y] = pixel(...plan.path.at(-1));
-      ring(context, x, y, 3, "#ff8ba4", "#ff8ba4");
+      ring(context, x, y, 2.5, "#ff8ba4", "#ff8ba4");
     }
+    context.restore();
   }
 
   function drawShutters(context, pixel, unit, time, shutters) {

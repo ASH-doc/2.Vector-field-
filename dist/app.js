@@ -8,6 +8,9 @@ const ink = fieldCanvas.getContext("2d");
 const paper = gridCanvas.getContext("2d");
 const inputs = [$("component-x"), $("component-y")];
 const presetButtons = [...document.querySelectorAll("[data-preset]")];
+const constructionButtons = [...document.querySelectorAll("[data-construction]")];
+const layerButtons = [...document.querySelectorAll("[data-layer]")];
+const scalarInput = $("scalar-field");
 
 const presets = {
   vortex: ["-y", "x"],
@@ -15,13 +18,33 @@ const presets = {
   source: ["x", "y"],
   sink: ["-x", "-y"],
   wave: ["1", "sin(x)"],
-  custom: ["sin(y)", "cos(x)"],
+  uniform: ["1", "0"],
+  shear: ["y", "0"],
+  spiral: ["-y - 0.22x", "x - 0.22y"],
+  dipole: ["(y^2 - x^2)/(x^2 + y^2)^2", "-2xy/(x^2 + y^2)^2"],
+  well: ["-0.5*(x^2 + y^2)"],
+  gyres: ["sin(x)*sin(y)"],
+};
+const scalarPresets = { well: "gradient", gyres: "stream" };
+const customEquations = {
+  components: ["sin(y)", "cos(x)"],
+  gradient: ["0.5*(x^2 + y^2)"],
+  stream: ["0.5*(x^2 + y^2)"],
+};
+const drafts = {
+  components: { equation: presets.vortex, preset: "vortex" },
+  gradient: { equation: customEquations.gradient, preset: "custom" },
+  stream: { equation: customEquations.stream, preset: "custom" },
 };
 
 const state = {
   preset: "vortex",
   equation: presets.vortex,
-  field: presets.vortex.map(fieldMath.compile),
+  field: fieldMath.fromComponents(presets.vortex.map(fieldMath.compile)),
+  construction: "components",
+  layer: "vectors",
+  normalize: false,
+  zeroLines: false,
   density: Number($("density").value),
   scale: Number($("scale").value),
   coloring: $("coloring").checked,
@@ -38,7 +61,7 @@ const trials = createTrials({
   onDraw: () => { syncAnimation(); drawMotion(); },
   onEnterPlot: focusTrial,
 });
-let customEquation = presets.custom;
+let editorConstruction = "components";
 let view;
 let maxMagnitude = 1;
 let seeds = [];
@@ -48,6 +71,8 @@ let frame = 0;
 let lastFrame = 0;
 let toastTimeout;
 let streamlinePaths = null;
+let nullclinePaths = null;
+const heatmaps = new Map();
 const paletteStops = [0, 0.33, 0.65, 1];
 const sandboxColors = campaignSessions[0].colors;
 
@@ -58,7 +83,7 @@ function format(value, digits = 2) {
 }
 
 function vector(x, y) {
-  return inTrials() ? trials.vector(x, y) : [state.field[0](x, y), state.field[1](x, y)];
+  return inTrials() ? trials.vector(x, y) : state.field(x, y);
 }
 
 function unitVector(x, y) {
@@ -81,7 +106,7 @@ function withinView(x, y, margin = 0) {
 
 function color(magnitude, alpha = 1) {
   if (!displaySettings().coloring) return `rgba(123, 194, 245, ${alpha})`;
-  const fraction = Math.min(1, magnitude / maxMagnitude);
+  const fraction = Math.min(1, magnitude / (maxMagnitude || 1));
   const upper = Math.max(1, paletteStops.findIndex((stop) => fraction <= stop));
   const colors = inTrials() ? trials.session.colors : sandboxColors;
   const end = paletteStops[upper];
@@ -103,14 +128,24 @@ function sampleMagnitude() {
       if (Number.isFinite(magnitude)) maximum = Math.max(maximum, magnitude);
     }
   }
-  maxMagnitude = maximum || 1;
-  $("legend-max").textContent = format(maximum, 1);
-  $("legend").hidden = !displaySettings().coloring;
-  const colors = inTrials() ? trials.session.colors : sandboxColors;
-  $("legend").querySelector(".gradient").style.background = `linear-gradient(90deg, ${colors.map((rgb, i) => `rgb(${rgb.join(", ")}) ${paletteStops[i] * 100}%`).join(", ")})`;
+  maxMagnitude = maximum;
 }
 
-function drawGrid() {
+function syncLegend(heat) {
+  const definition = sandboxLayers.modes[inTrials() ? "vectors" : state.layer];
+  const limit = heat?.limit ?? maxMagnitude;
+  const colors = definition.palette ?? (inTrials() ? trials.session.colors : sandboxColors);
+  const stops = definition.palette ? colors.map((_, i) => i / (colors.length - 1)) : paletteStops;
+  $("legend").hidden = !heat && !displaySettings().coloring;
+  $("legend-name").textContent = definition.name;
+  $("legend-symbol").textContent = definition.symbol;
+  $("legend-min").textContent = definition.signed ? format(-limit, 2) : "0";
+  $("legend-zero").hidden = !definition.signed || limit === 0;
+  $("legend-max").textContent = format(limit, 2);
+  $("legend").querySelector(".gradient").style.background = `linear-gradient(90deg, ${colors.map((rgb, i) => `rgb(${rgb.join(", ")}) ${stops[i] * 100}%`).join(", ")})`;
+}
+
+function drawGrid(heat) {
   const { width, height, unit } = view;
   paper.lineWidth = 1;
   paper.lineCap = "butt";
@@ -121,6 +156,13 @@ function drawGrid() {
   background.addColorStop(1, dark);
   paper.fillStyle = background;
   paper.fillRect(0, 0, width, height);
+  if (heat) {
+    paper.save();
+    paper.globalAlpha = 0.76;
+    paper.imageSmoothingEnabled = true;
+    paper.drawImage(heat.canvas, 0, 0, width, height);
+    paper.restore();
+  }
 
   const { zoom } = displaySettings();
   const step = zoom > 2.2 ? 0.25 : zoom > 1.5 ? 0.5 : zoom < 0.74 ? 2 : 1;
@@ -234,7 +276,7 @@ function makeStreamlinePaths() {
         const [prevX, prevY] = pixel(...points[i - 1]);
         const magnitude = Math.hypot(...vector(...points[i]));
         if (!Number.isFinite(magnitude)) continue;
-        const band = Math.round(Math.min(1, magnitude / maxMagnitude) * 28);
+        const band = Math.round(Math.min(1, magnitude / (maxMagnitude || 1)) * 28);
         if (!paths.has(band)) paths.set(band, new Path2D());
         const path = paths.get(band);
         path.moveTo(prevX, prevY);
@@ -256,7 +298,7 @@ function drawStreamlines() {
 }
 
 function drawArrows() {
-  const { density, scale } = displaySettings();
+  const { density, scale, normalize } = displaySettings();
   const gap = inTrials() ? view.unit * 0.84 : view.width / density;
   const step = gap / view.unit;
   const cols = Math.floor((view.width / 2 - 9) / gap);
@@ -281,12 +323,13 @@ function drawArrows() {
       }
       const dx = vx / magnitude;
       const dy = -vy / magnitude;
-      const fraction = Math.min(1, magnitude / maxMagnitude);
-      const length = Math.min(1.12, (0.25 + 0.58 * Math.sqrt(fraction)) * scale) * gap;
+      const fraction = Math.min(1, magnitude / (maxMagnitude || 1));
+      const relativeLength = normalize ? 0.62 : 0.25 + 0.58 * Math.sqrt(fraction);
+      const length = Math.min(1.12, relativeLength * scale) * gap;
       const head = Math.min(6, length * 0.34);
       const tipX = px + dx * length * 0.55;
       const tipY = py + dy * length * 0.55;
-      paper.strokeStyle = color(magnitude, inTrials() ? 0.68 : 0.93);
+      paper.strokeStyle = color(magnitude, inTrials() ? 0.68 : state.layer === "vectors" ? 0.93 : 0.6);
       paper.beginPath();
       paper.moveTo(px - dx * length * 0.45, py - dy * length * 0.45);
       paper.lineTo(tipX, tipY);
@@ -300,14 +343,38 @@ function drawArrows() {
 
 function redrawPlot({ resample = false, retrace = false } = {}) {
   if (!view) return;
-  if (resample) sampleMagnitude();
+  if (resample) {
+    sampleMagnitude();
+    heatmaps.clear();
+    nullclinePaths = null;
+  }
   if (retrace) streamlinePaths = null;
-  drawGrid();
+  const layer = inTrials() ? "vectors" : state.layer;
+  if (layer !== "vectors" && !heatmaps.has(layer)) {
+    heatmaps.set(layer, sandboxLayers.heatmap(layer, state.field, view));
+  }
+  const heat = heatmaps.get(layer);
+  drawGrid(heat);
   if (displaySettings().streamlines) drawStreamlines();
   drawArrows();
+
+  const showZeros = !inTrials() && state.zeroLines;
+  $("zero-key").hidden = !showZeros;
+  if (showZeros) {
+    nullclinePaths ??= sandboxLayers.contours(state.field, view);
+    paper.save();
+    paper.lineWidth = 1.65;
+    paper.setLineDash([6, 4]);
+    nullclinePaths.forEach((path, i) => {
+      paper.strokeStyle = sandboxLayers.contourColors[i];
+      paper.stroke(path);
+    });
+    paper.restore();
+  }
   if (!inTrials() && retrace && state.streamlines) {
     for (const seed of seeds) seed.line = seedPath(seed.origin);
   }
+  syncLegend(heat);
   updateReadout();
   drawMotion();
 }
@@ -344,7 +411,7 @@ function resetAmbient() {
 function nextParticlePoint([x, y], elapsed) {
   const magnitude = Math.hypot(...vector(x, y));
   if (!Number.isFinite(magnitude)) return [NaN, NaN];
-  const speed = elapsed * 2.8 / maxMagnitude;
+  const speed = elapsed * 2.8 / (maxMagnitude || 1);
   const safeTime = Math.min(speed, 0.18 / Math.max(magnitude, 1e-10));
   return fieldMath.step(x, y, safeTime, vector);
 }
@@ -484,6 +551,10 @@ function updateReadout() {
   $("inspect-point").textContent = `(${pointer.map((n) => format(n)).join(", ")})`;
   $("inspect-vector").textContent = Number.isFinite(magnitude) ? `F = ⟨${format(vx)}, ${format(vy)}⟩` : "F is undefined";
   $("inspect-mag").textContent = `|F| = ${format(magnitude)}`;
+  const value = Number.isFinite(magnitude) ? fieldMath.variation(state.field, ...pointer) : {};
+  const derivative = (n) => Number.isFinite(n) ? format(Math.abs(n) < 1e-7 ? 0 : n) : "—";
+  $("inspect-div").textContent = `∇·F ≈ ${derivative(value.divergence)}`;
+  $("inspect-curl").textContent = `(∇×F)z ≈ ${derivative(value.curl)}`;
   const [px, py] = pixel(...pointer);
   const width = inspect.offsetWidth;
   const height = inspect.offsetHeight;
@@ -519,17 +590,30 @@ function activatePreset(preset) {
   }
 }
 
+function sandboxFormula() {
+  const equation = state.equation.join(", ").replaceAll("-", "−");
+  if (state.construction === "gradient") return `F = ∇φ · φ = ${equation}`;
+  if (state.construction === "stream") return `F = J∇ψ · ψ = ${equation}`;
+  return `F(x, y) = ⟨${equation}⟩`;
+}
+
+function editorInputs() {
+  return editorConstruction === "components" ? inputs : [scalarInput];
+}
+
 function applyEquation(preset) {
-  const expressions = inputs.map((input) => input.value.trim());
+  const activeInputs = editorInputs();
+  const expressions = activeInputs.map((input) => input.value.trim());
   const problems = [];
-  const field = expressions.map((expression, i) => {
+  const compiled = expressions.map((expression, i) => {
     try {
       const component = fieldMath.compile(expression);
-      inputs[i].removeAttribute("aria-invalid");
+      activeInputs[i].removeAttribute("aria-invalid");
       return component;
     } catch (error) {
-      inputs[i].setAttribute("aria-invalid", "true");
-      problems.push(`F${i === 0 ? "ₓ" : "ᵧ"} · ${error.message}`);
+      activeInputs[i].setAttribute("aria-invalid", "true");
+      const label = editorConstruction === "components" ? (i === 0 ? "Fₓ" : "Fᵧ") : editorConstruction === "gradient" ? "φ" : "ψ";
+      problems.push(`${label} · ${error.message}`);
       return null;
     }
   });
@@ -542,15 +626,28 @@ function applyEquation(preset) {
     return;
   }
   activatePreset(preset);
-  if (preset === "custom") customEquation = expressions;
+  if (preset === "custom") customEquations[editorConstruction] = expressions;
+  drafts[editorConstruction] = { equation: expressions, preset };
   state.equation = expressions;
-  state.field = field;
-  const equation = `F(x, y) = ⟨${expressions.join(", ").replaceAll("-", "−")}⟩`;
-  $("equation").textContent = equation;
-  $("equation").title = equation;
+  state.construction = editorConstruction;
+  state.field = editorConstruction === "components" ? fieldMath.fromComponents(compiled)
+    : fieldMath.fromScalar(compiled[0], editorConstruction === "stream");
+  setEquationPill(sandboxFormula());
   resetAmbient();
   for (const seed of seeds) Object.assign(seed, { point: seed.origin, trail: [], active: true });
   redrawPlot({ resample: true, retrace: true });
+}
+
+function selectConstruction(construction, { equation, preset } = drafts[construction]) {
+  editorConstruction = construction;
+  $("component-editor").hidden = construction !== "components";
+  $("scalar-editor").hidden = construction === "components";
+  $("scalar-label").textContent = construction === "gradient" ? "φ(x, y)" : "ψ(x, y)";
+  for (const button of constructionButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.construction === construction));
+  }
+  editorInputs().forEach((input, i) => { input.value = equation[i]; });
+  applyEquation(preset);
 }
 
 function setZoom(zoom) {
@@ -580,13 +677,17 @@ function bindRange(id, label) {
 function exportSettings() {
   const data = {
     version: 1,
-    equation: { x: state.equation[0], y: state.equation[1] },
+    equation: state.construction === "components" ? { x: state.equation[0], y: state.equation[1] }
+      : { type: state.construction, scalar: state.equation[0] },
     preset: state.preset,
     view: {
       arrowDensity: state.density,
       vectorScale: state.scale,
       magnitudeColoring: state.coloring,
       streamlines: state.streamlines,
+      overlay: state.layer,
+      normalizedArrows: state.normalize,
+      nullclines: state.zeroLines,
       zoom: state.zoom,
       playing: state.playing,
       bounds: { x: [-view.xMax, view.xMax], y: [-view.yMax, view.yMax] },
@@ -640,7 +741,7 @@ function setMode(next) {
   const game = inTrials();
   $("workspace").dataset.mode = mode;
   for (const id of ["trial-settings", "trial-footer", "trial-hud", "trial-course", "trial-brief", "star-total"]) $(id).hidden = !game;
-  for (const id of ["sandbox-intro", "sandbox-settings", "sandbox-footer"]) $(id).hidden = game;
+  for (const id of ["sandbox-intro", "sandbox-settings", "sandbox-footer", "sandbox-layers"]) $(id).hidden = game;
   $("mode-trials").setAttribute("aria-pressed", String(game));
   $("mode-sandbox").setAttribute("aria-pressed", String(!game));
   $("export").hidden = game;
@@ -656,23 +757,41 @@ function setMode(next) {
   pointer = null;
   if (game) syncTrialField();
   else {
-    $("plot-name").textContent = "Field visualization";
-    setEquationPill(`F(x, y) = ⟨${state.equation.join(", ").replaceAll("-", "−")}⟩`);
+    $("plot-name").textContent = "Field";
+    setEquationPill(sandboxFormula());
   }
   setView();
   syncPlay();
 }
 
-inputs.forEach((input) => input.addEventListener("input", () => applyEquation("custom")));
+[...inputs, scalarInput].forEach((input) => input.addEventListener("input", () => applyEquation("custom")));
+for (const button of constructionButtons) {
+  button.addEventListener("click", () => selectConstruction(button.dataset.construction));
+}
 for (const button of presetButtons) {
   button.addEventListener("click", () => {
     const preset = button.dataset.preset;
-    const expressions = preset === "custom" ? customEquation : presets[preset];
-    inputs.forEach((input, i) => { input.value = expressions[i]; });
-    applyEquation(preset);
-    if (preset === "custom") inputs[0].focus();
+    const construction = preset === "custom" ? editorConstruction : scalarPresets[preset] ?? "components";
+    const equation = preset === "custom" ? customEquations[construction] : presets[preset];
+    selectConstruction(construction, { equation, preset });
+    if (preset === "custom") editorInputs()[0].focus();
   });
 }
+for (const button of layerButtons) {
+  button.addEventListener("click", () => {
+    state.layer = button.dataset.layer;
+    for (const choice of layerButtons) choice.setAttribute("aria-pressed", String(choice === button));
+    redrawPlot();
+  });
+}
+$("normalize").addEventListener("change", (event) => {
+  state.normalize = event.target.checked;
+  redrawPlot();
+});
+$("zero-lines").addEventListener("change", (event) => {
+  state.zeroLines = event.target.checked;
+  redrawPlot();
+});
 
 bindRange("density", String);
 bindRange("scale", (value) => `${value.toFixed(1)}×`);

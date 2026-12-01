@@ -11,6 +11,7 @@
   <script defer src="math.js"></script>
   <script defer src="campaign.js"></script>
   <script defer src="trials.js"></script>
+  <script defer src="sandbox.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -41,6 +42,15 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M13 2 5 13h6l-1 9 9-12h-6Z"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-heat" viewBox="0 0 24 24"><path d="M4 20c1.5-2 2-4 0-7s-1-6 1-9m6 16c1.5-2 2-4 0-7s-1-6 1-9m6 16c1.5-2 2-4 0-7s-1-6 1-9"/></symbol>
+    <symbol id="i-contour" viewBox="0 0 24 24"><path d="M3 16c3-10 8-11 12-6 3.2 4.1 3.8 4 6 3M5 8c3 2 6 7 11 8 2.2.5 3.6.1 5-.8" stroke-dasharray="2.6 2.5"/></symbol>
+    <symbol id="i-zoom-field" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5M8 16l8-8m-4 0h4v4"/></symbol>
+    <symbol id="i-uniform" viewBox="0 0 24 24"><path d="M3 6h13m-4-3 4 3-4 3M3 12h17m-4-3 4 3-4 3M3 18h13m-4-3 4 3-4 3"/></symbol>
+    <symbol id="i-shear" viewBox="0 0 24 24"><path d="M3 6h16m-3-3 3 3-3 3M7 12h10M21 18H5m3-3-3 3 3 3"/></symbol>
+    <symbol id="i-gyre" viewBox="0 0 24 24"><path d="M11 8a4.5 4.5 0 1 0-1.6 6.1m.5-2.7-.5 2.7-2.7-.4M13 16a4.5 4.5 0 1 0 1.6-6.1m-.5 2.7.5-2.7 2.7.4"/></symbol>
+    <symbol id="i-well" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="5.6"/><ellipse cx="12" cy="12" rx="4.3" ry="2.4"/><path d="M12 5v2m0 10v2"/></symbol>
+    <symbol id="i-dipole" viewBox="0 0 24 24"><path d="M8.5 9c2-5 5-5 7 0m-7 6c2 5 5 5 7 0"/><circle cx="7" cy="12" r="2.5"/><circle cx="17" cy="12" r="2.5"/></symbol>
+    <symbol id="i-grid-field" viewBox="0 0 24 24"><path d="M4 4h16v16H4zm0 8h16M12 4v16"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -60,7 +70,7 @@
   <main class="workspace" id="workspace" data-mode="trials" data-session="slipstream">
     <div id="sandbox-intro" class="intro" hidden>
       <h1>Field Sandbox</h1>
-      <p>Write a vector equation and see how it moves particles through the plane.</p>
+      <div class="sandbox-identity" aria-hidden="true"><svg><use href="#i-flow"/></svg><span>ℝ² → ℝ²</span></div>
     </div>
 
     <div class="panels">
@@ -89,6 +99,12 @@
             <div id="trial-course" class="course-code">Session 01 <span></span> Chapter 01</div>
             <h2 id="plot-heading"><svg><use href="#i-plot"/></svg><span id="plot-name">First Light</span></h2>
             <p id="trial-brief" class="trial-brief"></p>
+          </div>
+          <div id="sandbox-layers" class="layer-toolbar" role="group" aria-label="Field visualization" hidden>
+            <button type="button" class="layer-button" data-layer="vectors" aria-pressed="true" aria-label="Vector arrows" title="Vector arrows"><svg aria-hidden="true"><use href="#i-flow"/></svg><span>F</span></button>
+            <button type="button" class="layer-button" data-layer="magnitude" aria-pressed="false" aria-label="Magnitude heatmap" title="Magnitude heatmap"><svg aria-hidden="true"><use href="#i-heat"/></svg><span>|F|</span></button>
+            <button type="button" class="layer-button" data-layer="divergence" aria-pressed="false" aria-label="Divergence heatmap" title="Divergence heatmap"><svg aria-hidden="true"><use href="#i-source"/></svg><span>∇·F</span></button>
+            <button type="button" class="layer-button" data-layer="curl" aria-pressed="false" aria-label="Curl heatmap" title="Curl heatmap"><svg aria-hidden="true"><use href="#i-vortex"/></svg><span>∇×F</span></button>
           </div>
           <div id="trial-hud" class="trial-hud">
             <div class="hud-item">
@@ -126,12 +142,15 @@
             <div class="inspect-title" id="inspect-point"></div>
             <div id="inspect-vector"></div>
             <div id="inspect-mag"></div>
+            <div id="inspect-div" title="Divergence"></div>
+            <div id="inspect-curl" title="Out-of-plane curl"></div>
           </div>
           <div class="legend" id="legend">
-            <div class="legend-title">Magnitude <span>|F|</span></div>
+            <div class="legend-title"><strong id="legend-name">Magnitude</strong><span id="legend-symbol">|F|</span></div>
             <div class="gradient"></div>
-            <div class="legend-values"><span>0</span><span id="legend-max">10</span></div>
+            <div class="legend-values"><span id="legend-min">0</span><span id="legend-zero" hidden>0</span><span id="legend-max">10</span></div>
           </div>
+          <div id="zero-key" class="zero-key" aria-label="Nullcline legend" hidden><span>Fₓ = 0</span><span>Fᵧ = 0</span></div>
           <div class="result-overlay" id="trial-result" hidden>
             <div class="result-card">
               <div id="result-stars" class="result-stars" aria-label=""></div>
@@ -178,8 +197,13 @@
 
       <aside class="settings" id="sandbox-settings" aria-label="Vector field controls" hidden>
         <section class="panel editor" aria-labelledby="editor-heading">
-          <h2 id="editor-heading"><svg><use href="#i-function"/></svg>Field equation</h2>
-          <div class="inputs">
+          <h2 id="editor-heading"><svg><use href="#i-function"/></svg>Equation</h2>
+          <div class="construction-picker" role="group" aria-label="Equation type">
+            <button type="button" data-construction="components" aria-pressed="true" aria-label="Vector components" title="Vector components"><svg aria-hidden="true"><use href="#i-flow"/></svg>⟨Fₓ,Fᵧ⟩</button>
+            <button type="button" data-construction="gradient" aria-pressed="false" aria-label="Gradient of a scalar potential" title="Gradient of a scalar potential"><svg aria-hidden="true"><use href="#i-source"/></svg>∇φ</button>
+            <button type="button" data-construction="stream" aria-pressed="false" aria-label="Rotated gradient of a stream function" title="Rotated gradient of a stream function"><svg aria-hidden="true"><use href="#i-vortex"/></svg>J∇ψ</button>
+          </div>
+          <div class="inputs" id="component-editor">
             <div class="equation-input">
               <label for="component-x">F<sub>x</sub>(x, y)</label><span aria-hidden="true">=</span>
               <input id="component-x" type="text" value="-y" maxlength="160" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="equation-help">
@@ -189,7 +213,13 @@
               <input id="component-y" type="text" value="x" maxlength="160" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="equation-help">
             </div>
           </div>
-          <p class="equation-help" id="equation-help">Try <code>sin(x)</code>, <code>x^2</code>, or <code>2xy</code>.</p>
+          <div class="inputs" id="scalar-editor" hidden>
+            <div class="equation-input">
+              <label for="scalar-field" id="scalar-label">φ(x, y)</label><span aria-hidden="true">=</span>
+              <input id="scalar-field" type="text" value="0.5*(x^2 + y^2)" maxlength="160" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="equation-help">
+            </div>
+          </div>
+          <div class="equation-help" id="equation-help"><code>x^2</code><code>sin(x)</code><code>2xy</code><code>π</code></div>
           <p class="error" id="error" role="status" hidden></p>
 
           <fieldset class="presets">
@@ -200,6 +230,12 @@
               <button type="button" class="preset" data-preset="source" aria-pressed="false"><svg><use href="#i-source"/></svg>Source</button>
               <button type="button" class="preset" data-preset="sink" aria-pressed="false"><svg><use href="#i-sink"/></svg>Sink</button>
               <button type="button" class="preset" data-preset="wave" aria-pressed="false"><svg><use href="#i-wave"/></svg>Wave</button>
+              <button type="button" class="preset" data-preset="uniform" aria-pressed="false"><svg aria-hidden="true"><use href="#i-uniform"/></svg>Uniform</button>
+              <button type="button" class="preset" data-preset="shear" aria-pressed="false"><svg aria-hidden="true"><use href="#i-shear"/></svg>Shear</button>
+              <button type="button" class="preset" data-preset="spiral" aria-pressed="false"><svg aria-hidden="true"><use href="#i-vortex"/></svg>Spiral</button>
+              <button type="button" class="preset" data-preset="dipole" aria-pressed="false"><svg aria-hidden="true"><use href="#i-dipole"/></svg>Dipole</button>
+              <button type="button" class="preset" data-preset="well" aria-pressed="false"><svg aria-hidden="true"><use href="#i-well"/></svg>Well</button>
+              <button type="button" class="preset" data-preset="gyres" aria-pressed="false"><svg aria-hidden="true"><use href="#i-gyre"/></svg>Gyres</button>
               <button type="button" class="preset" data-preset="custom" aria-pressed="false"><svg><use href="#i-custom"/></svg>Custom</button>
             </div>
           </fieldset>
@@ -208,16 +244,18 @@
         <section class="panel view" aria-labelledby="view-heading">
           <h2 id="view-heading"><svg><use href="#i-sliders"/></svg>View settings</h2>
           <div class="range-group">
-            <div class="range-heading"><label for="density">Arrow density</label><output id="density-value" for="density">21</output></div>
+            <div class="range-heading"><label for="density"><svg aria-hidden="true"><use href="#i-grid-field"/></svg>Density</label><output id="density-value" for="density">21</output></div>
             <input id="density" type="range" min="9" max="33" step="2" value="21">
           </div>
           <div class="range-group">
-            <div class="range-heading"><label for="scale">Vector scale</label><output id="scale-value" for="scale">1.0×</output></div>
+            <div class="range-heading"><label for="scale"><svg aria-hidden="true"><use href="#i-zoom-field"/></svg>Scale</label><output id="scale-value" for="scale">1.0×</output></div>
             <input id="scale" type="range" min="0.2" max="2.6" step="0.1" value="1">
           </div>
           <div class="switches">
-            <label class="switch-row"><span>Magnitude coloring</span><input id="coloring" type="checkbox" role="switch" checked></label>
-            <label class="switch-row"><span>Streamlines</span><input id="streamlines" type="checkbox" role="switch" checked></label>
+            <label class="switch-row"><span><svg aria-hidden="true"><use href="#i-heat"/></svg>Arrow coloring</span><input id="coloring" type="checkbox" role="switch" checked></label>
+            <label class="switch-row"><span><svg aria-hidden="true"><use href="#i-wave"/></svg>Streamlines</span><input id="streamlines" type="checkbox" role="switch" checked></label>
+            <label class="switch-row"><span><svg aria-hidden="true"><use href="#i-uniform"/></svg>Unit arrows</span><input id="normalize" type="checkbox" role="switch"></label>
+            <label class="switch-row"><span><svg aria-hidden="true"><use href="#i-contour"/></svg>Nullclines</span><input id="zero-lines" type="checkbox" role="switch"></label>
           </div>
         </section>
       </aside>

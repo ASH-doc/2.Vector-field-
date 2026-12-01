@@ -139,5 +139,43 @@ const fieldMath = (() => {
     ];
   }
 
-  return { compile, step };
+  function stencil(x, y) {
+    const hx = Math.max(1, Math.abs(x)) * 1e-4;
+    const hy = Math.max(1, Math.abs(y)) * 1e-4;
+    return { hx, hy };
+  }
+
+  function gradient(scalar, x, y) {
+    const { hx, hy } = stencil(x, y);
+    return [
+      (scalar(x + hx, y) - scalar(x - hx, y)) / (2 * hx),
+      (scalar(x, y + hy) - scalar(x, y - hy)) / (2 * hy),
+    ];
+  }
+
+  function fromComponents(expressions) {
+    const [u, v] = expressions;
+    return (x, y) => [u(x, y), v(x, y)];
+  }
+
+  function fromScalar(scalar, rotate = false) {
+    return (x, y) => {
+      const [dx, dy] = gradient(scalar, x, y);
+      return rotate ? [-dy, dx] : [dx, dy];
+    };
+  }
+
+  function variation(vector, x, y) {
+    const { hx, hy } = stencil(x, y);
+    const left = vector(x - hx, y);
+    const right = vector(x + hx, y);
+    const down = vector(x, y - hy);
+    const up = vector(x, y + hy);
+    return {
+      divergence: (right[0] - left[0]) / (2 * hx) + (up[1] - down[1]) / (2 * hy),
+      curl: (right[1] - left[1]) / (2 * hx) - (up[0] - down[0]) / (2 * hy),
+    };
+  }
+
+  return { compile, step, fromComponents, fromScalar, variation };
 })();
